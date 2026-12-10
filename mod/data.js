@@ -88,10 +88,10 @@ export function sorted(list) {
 }
 
 export const VIEWS = [
-  { id: "priority", label: "중요도" },
-  { id: "flow", label: "흐름" },
-  { id: "area", label: "분야" },
-  { id: "type", label: "유형" },
+  { id: "priority", label: "Priority" },
+  { id: "flow", label: "Flow" },
+  { id: "area", label: "Area" },
+  { id: "type", label: "Type" },
 ];
 
 // Groups for a view: [{ id, title, hint?, issues }], empty groups left out.
@@ -112,31 +112,31 @@ export function grouped(view, issues) {
   };
   if (view === "priority") {
     return by(["P0", "P1", "P2", "P3"], i => i.priority === null ? [] : [`P${i.priority}`],
-      k => ({ P0: "P0 · 지금 바로", P1: "P1 · 높음", P2: "P2 · 보통", P3: "P3 · 낮음" })[k], "중요도 미지정");
+      k => ({ P0: "P0 · Urgent", P1: "P1 · High", P2: "P2 · Medium", P3: "P3 · Low" })[k], "No priority");
   }
   if (view === "area") {
     const areas = [...new Set(issues.flatMap(i => i.areas))].sort();
-    return by(areas, i => i.areas, k => k.slice(5), "분야 없음");
+    return by(areas, i => i.areas, k => k.slice(5), "No area");
   }
   if (view === "type") {
-    return by(TYPE_ORDER, i => i.types, k => k, "유형 없음");
+    return by(TYPE_ORDER, i => i.types, k => k, "No type");
   }
   // flow: what can start now, what waits on a decision, what waits on other issues.
   const blocked = issues.filter(i => i.blockedBy.length);
   const deciding = issues.filter(i => !i.blockedBy.length && i.names.includes("needs-decision"));
   const ready = issues.filter(i => !i.blockedBy.length && !i.names.includes("needs-decision"));
   return [
-    { id: "ready", title: "바로 시작 가능", issues: sorted(ready) },
-    { id: "decide", title: "결정 대기", issues: sorted(deciding) },
-    { id: "blocked", title: "다른 이슈 대기", issues: sorted(blocked) },
+    { id: "ready", title: "Ready to start", issues: sorted(ready) },
+    { id: "decide", title: "Needs decision", issues: sorted(deciding) },
+    { id: "blocked", title: "Waiting on other issues", issues: sorted(blocked) },
   ].filter(g => g.issues.length);
 }
 
 export function ago(ms) {
   const s = Math.max(0, (Date.now() - ms) / 1000);
-  if (s < 60) return "방금";
-  if (s < 3600) return `${Math.floor(s / 60)}분 전`;
-  if (s < 86400) return `${Math.floor(s / 3600)}시간 전`;
-  if (s < 86400 * 30) return `${Math.floor(s / 86400)}일 전`;
-  return `${Math.floor(s / (86400 * 30))}달 전`;
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+  if (s < 86400 * 30) return `${Math.floor(s / 86400)}d ago`;
+  return `${Math.floor(s / (86400 * 30))}mo ago`;
 }

@@ -66,7 +66,7 @@ export default class Issues extends View {
     const moved = key !== this.key;
     if (this.loading && !moved && !force) return;
     this.key = key;
-    if (!cwd) { this.repo = null; this.issues = []; this.error = "열린 폴더가 없습니다"; cx.notify(); return; }
+    if (!cwd) { this.repo = null; this.issues = []; this.error = "No folder is open"; cx.notify(); return; }
     const ticket = this.ticket = {};
     this.loading = true; cx.notify();
     cx.spawn(async cx => {
@@ -74,11 +74,11 @@ export default class Issues extends View {
         // The repository of a folder rarely changes: ask `gh` again only when the git root does.
         const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd, on });
         const root = top.code === 0 ? top.stdout.trim() : null;
-        if (!root) { if (this.ticket === ticket) { this.repo = null; this.root = null; this.issues = []; this.error = "git 저장소가 아닙니다"; } return; }
+        if (!root) { if (this.ticket === ticket) { this.repo = null; this.root = null; this.issues = []; this.error = "Not a git repository"; } return; }
         if (root !== this.root || on !== this.on || !this.repo) {
           const found = await repoOf(root, on);
           if (this.ticket !== ticket) return;
-          if (!found.repo) { this.root = root; this.on = on; this.repo = null; this.issues = []; this.error = `GitHub 저장소를 찾지 못했습니다${found.error ? `: ${found.error}` : ""}`; return; }
+          if (!found.repo) { this.root = root; this.on = on; this.repo = null; this.issues = []; this.error = /no git remotes/i.test(found.error ?? "") ? "This git repository has no remote. Add one with `git remote add origin <url>`, then refresh." : `Couldn't find the GitHub repository${found.error ? `: ${found.error}` : ""}`; return; }
           if (found.repo !== this.repo) { this.issues = []; this.flash = null; }
           this.root = root; this.on = on; this.repo = found.repo;
         }
@@ -142,13 +142,13 @@ export default class Issues extends View {
   row(i, t) {
     const PRIORITY = [t.ansi1, t.ansi3, t.ansi4, t.dim];
     const chips = [];
-    for (const d of i.blockedBy) chips.push(this.chip(`by-${i.number}-${d.number}`, `대기 #${d.number}`, t.blocked, t,
-      { strong: true, tip: `#${d.number} ${d.title} 이(가) 끝나야 시작할 수 있음`, click: cx => this.jump(d.number, cx) }));
+    for (const d of i.blockedBy) chips.push(this.chip(`by-${i.number}-${d.number}`, `waits #${d.number}`, t.blocked, t,
+      { strong: true, tip: `Can start once #${d.number} ${d.title} is done`, click: cx => this.jump(d.number, cx) }));
     for (const d of i.blocking) chips.push(this.chip(`blk-${i.number}-${d.number}`, `→ #${d.number}`, t.accent, t,
-      { tip: `#${d.number} ${d.title} 을(를) 막고 있음`, click: cx => this.jump(d.number, cx) }));
-    if (i.parent) chips.push(this.chip(`up-${i.number}`, `상위 #${i.parent.number}`, t.muted, t,
+      { tip: `Blocks #${d.number} ${d.title}`, click: cx => this.jump(d.number, cx) }));
+    if (i.parent) chips.push(this.chip(`up-${i.number}`, `parent #${i.parent.number}`, t.muted, t,
       { tip: i.parent.title, click: cx => this.jump(i.parent.number, cx) }));
-    if (i.sub) chips.push(this.chip(`sub-${i.number}`, `하위 ${i.sub.completed}/${i.sub.total}`, i.sub.completed === i.sub.total ? t.done : t.muted, t, { tip: "하위 이슈 완료/전체" }));
+    if (i.sub) chips.push(this.chip(`sub-${i.number}`, `sub ${i.sub.completed}/${i.sub.total}`, i.sub.completed === i.sub.total ? t.done : t.muted, t, { tip: "Sub-issues done/total" }));
     for (const l of i.labels) {
       if (l.name.startsWith("priority:")) continue;
       if (this.view === "area" && l.name.startsWith("area:")) continue;
@@ -156,7 +156,7 @@ export default class Issues extends View {
         .child(div().size(8).rounded_full().bg(l.color).border_1().border_color(t.input))
         .child(l.name.startsWith("area:") ? l.name.slice(5) : l.name));
     }
-    const meta = [ago(i.updated), i.comments ? `댓글 ${i.comments}` : null, i.assignees.length ? i.assignees.join(", ") : null].filter(Boolean).join(" · ");
+    const meta = [ago(i.updated), i.comments ? `${i.comments} comment${i.comments === 1 ? "" : "s"}` : null, i.assignees.length ? i.assignees.join(", ") : null].filter(Boolean).join(" · ");
     return v_flex().id(`issue-${i.number}`).flex_none().px(8).py(6).gap(4).rounded(7).cursor_pointer()
       .when(this.flash === i.number, el => el.bg(t.selected))
       .hover(s => s.bg(t.hover))
@@ -177,7 +177,7 @@ export default class Issues extends View {
     const blocked = issues.filter(i => i.blockedBy.length).length;
     const deciding = issues.filter(i => i.names.includes("needs-decision")).length;
     const unranked = issues.filter(i => i.priority === null).length;
-    const summary = [`열림 ${issues.length}`, blocked && `막힘 ${blocked}`, deciding && `결정 대기 ${deciding}`, unranked && `중요도 미지정 ${unranked}`].filter(Boolean).join(" · ");
+    const summary = [`${issues.length} open`, blocked && `${blocked} blocked`, deciding && `${deciding} needs decision`, unranked && `${unranked} no priority`].filter(Boolean).join(" · ");
 
     const items = [];
     for (const g of groups) {
@@ -190,7 +190,7 @@ export default class Issues extends View {
       if (!closed) for (const i of g.issues) items.push(this.row(i, t));
     }
 
-    const empty = this.error ? null : this.loading && !issues.length ? "이슈를 읽는 중…" : !issues.length && this.repo ? "열린 이슈가 없습니다" : null;
+    const empty = this.error ? null : this.loading && !issues.length ? "Loading issues…" : !issues.length && this.repo ? "No open issues" : null;
 
     return v_flex().id("issues").size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(12.5)
       .when(!bare, el => el.rounded(10).bg(t.background).border_1().border_color(t.border))
@@ -201,7 +201,7 @@ export default class Issues extends View {
         .when(!this.repo, el => el.child(div().flex_1()))
         .child(div().id("issues-refresh").size(24).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer()
           .text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
-          .tooltip(this.fetched ? `새로고침 (마지막: ${ago(this.fetched)})` : "새로고침")
+          .tooltip(this.fetched ? `Refresh (last: ${ago(this.fetched)})` : "Refresh")
           .on_click((_e, cx) => this.refresh(cx, true))
           .child(this.loading ? svg("mods/workspace-chrome/spinner.svg").size(13).spin(900) : div().text_size(14).child("↻"))))
       // The four ways to group.
