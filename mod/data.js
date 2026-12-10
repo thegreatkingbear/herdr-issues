@@ -10,7 +10,7 @@ const PAGES = 5;
 const QUERY = `query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){
 issues(first:100,after:$cursor,states:OPEN,orderBy:{field:UPDATED_AT,direction:DESC}){
 pageInfo{hasNextPage endCursor}
-nodes{number title url createdAt updatedAt
+nodes{number title url body createdAt updatedAt
 comments{totalCount}
 assignees(first:5){nodes{login}}
 labels(first:30){nodes{name color}}
@@ -55,6 +55,7 @@ function normalize(n) {
     number: n.number,
     title: n.title,
     url: n.url,
+    body: (n.body ?? "").trim(),
     created: Date.parse(n.createdAt),
     updated: Date.parse(n.updatedAt),
     comments: n.comments.totalCount,

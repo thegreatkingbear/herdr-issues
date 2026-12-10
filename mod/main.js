@@ -1,6 +1,7 @@
 // The Issues panel: the open GitHub issues of the repository the focused pane is in, grouped
-// four ways (priority, flow, area, type), with what blocks what. A click on an issue opens it
-// in the browser; a click on a `#N` it waits on jumps to that issue in the list.
+// four ways (priority, flow, area, type), with what blocks what. A click on an issue unfolds
+// its body under it (and a button to open it on GitHub); a click on a `#N` it waits on jumps
+// to that issue in the list.
 //
 //   refresh()   finds the repository (git, then `gh repo view`) and reads its issues (data.js)
 //   due()       on a timer: reads again when the folder changed, or every few minutes while shown
@@ -10,7 +11,7 @@
 // "blocked by" relations and sub-issues. Nothing here writes to GitHub.
 
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, Scrollbar, ScrollHandle } from "gpui-base";
+import { v_flex, h_flex, Scrollbar, ScrollHandle, TextView } from "gpui-base";
 import { spaces, panes, focused, exec, theme, props, window, layout, nextCommand, checking } from "herdr";
 import { repoOf, fetchIssues, grouped, VIEWS, ago } from "./data.js";
 
@@ -39,6 +40,7 @@ export default class Issues extends View {
     try { this.collapsed = new Set(JSON.parse(localStorage.getItem("collapsed") ?? "[]")); } catch { this.collapsed = new Set(); }
     this.issues = []; this.repo = null; this.root = null; this.on = null; this.key = null;
     this.loading = false; this.error = null; this.fetched = 0; this.flash = null;
+    this.expanded = new Set();
     this.scroll = ScrollHandle.new();
     if (checking()) return;
     this.refresh(cx);
@@ -79,7 +81,7 @@ export default class Issues extends View {
           const found = await repoOf(root, on);
           if (this.ticket !== ticket) return;
           if (!found.repo) { this.root = root; this.on = on; this.repo = null; this.issues = []; this.error = /no git remotes/i.test(found.error ?? "") ? "This git repository has no remote. Add one with `git remote add origin <url>`, then refresh." : `Couldn't find the GitHub repository${found.error ? `: ${found.error}` : ""}`; return; }
-          if (found.repo !== this.repo) { this.issues = []; this.flash = null; }
+          if (found.repo !== this.repo) { this.issues = []; this.flash = null; this.expanded.clear(); }
           this.root = root; this.on = on; this.repo = found.repo;
         }
         const issues = await fetchIssues(this.repo, this.root, this.on);
@@ -104,6 +106,11 @@ export default class Issues extends View {
     const k = `${this.view}:${group}`;
     if (this.collapsed.has(k)) this.collapsed.delete(k); else this.collapsed.add(k);
     localStorage.setItem("collapsed", JSON.stringify([...this.collapsed]));
+    cx.notify();
+  }
+
+  expand(number, cx) {
+    if (this.expanded.has(number)) this.expanded.delete(number); else this.expanded.add(number);
     cx.notify();
   }
 
@@ -157,17 +164,33 @@ export default class Issues extends View {
         .child(l.name.startsWith("area:") ? l.name.slice(5) : l.name));
     }
     const meta = [ago(i.updated), i.comments ? `${i.comments} comment${i.comments === 1 ? "" : "s"}` : null, i.assignees.length ? i.assignees.join(", ") : null].filter(Boolean).join(" · ");
+    const open = this.expanded.has(i.number);
     return v_flex().id(`issue-${i.number}`).flex_none().px(8).py(6).gap(4).rounded(7).cursor_pointer()
+      .when(open, el => el.bg(t.raised))
       .when(this.flash === i.number, el => el.bg(t.selected))
-      .hover(s => s.bg(t.hover))
-      .on_click(() => this.open(i.url))
+      .when(!open, el => el.hover(s => s.bg(t.hover)))
+      .on_click((_e, cx) => this.expand(i.number, cx))
       .child(h_flex().gap(6).items_start()
+        .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).flex_none().mt(3).size(10).text_color(t.dim))
         .when(i.priority !== null, el => el.child(div().flex_none().mt(1).px(4).rounded(4).text_size(10).font_semibold()
           .text_color(PRIORITY[i.priority]).bg(PRIORITY[i.priority] + "26").child(`P${i.priority}`)))
         .child(div().flex_none().text_color(t.dim).text_size(11.5).mt(1).child(`#${i.number}`))
         .child(div().flex_1().min_w(0).whitespace_normal().text_color(i.blockedBy.length ? t.muted : t.foreground).child(i.title)))
       .when(chips.length > 0, el => el.child(h_flex().flex_wrap().gap(4).children(chips)))
-      .child(div().text_size(10.5).text_color(t.dim).child(meta));
+      .child(div().text_size(10.5).text_color(t.dim).child(meta))
+      .when(open, el => el.child(this.body(i, t)));
+  }
+
+  // The unfolded part of a card: the issue's body as Markdown and a way to open it on GitHub.
+  // Clicks in here don't fold the card, so the text can be selected and its links followed.
+  body(i, t) {
+    return v_flex().id(`body-${i.number}`).mt(2).pt(8).gap(8).border_t(1).border_color(t.border).cursor_default()
+      .on_click((_e, cx) => cx.stop_propagation())
+      .child(i.body
+        ? div().text_size(12).whitespace_normal().child(TextView.markdown(`md-${i.number}`, i.body).selectable(true)
+            .on_link_click(url => this.open(url)))
+        : div().text_size(11.5).text_color(t.dim).child("No description."))
+      .child(h_flex().child(this.chip(`gh-${i.number}`, "Open on GitHub ↗", t.accent, t, { strong: true, click: () => this.open(i.url) })));
   }
 
   render(cx) {

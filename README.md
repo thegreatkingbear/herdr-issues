@@ -15,7 +15,8 @@ It never writes anything to GitHub.
 - Dependencies come from GitHub's built-in "blocked by" relations and sub-issues. Each issue shows
   `waits #N` (must finish first), `→ #N` (issues this one blocks), `parent #N` and `sub 1/3`.
   Clicking a `#N` chip scrolls to that issue, or opens it on GitHub if it isn't in the list.
-- Clicking an issue opens it in the browser. The panel reloads every 5 minutes (only while shown),
+- Clicking an issue unfolds its body (Markdown) under the card, with an "Open on GitHub ↗" button;
+  click the card again to fold it. The panel reloads every 5 minutes (only while shown),
   when you move to another folder, and when you click ↻.
 
 ## Requirements
