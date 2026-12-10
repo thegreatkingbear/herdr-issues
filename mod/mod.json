@@ -1,0 +1,7 @@
+{
+  "place": "none",
+  "title": "Issues",
+  "palette": [
+    { "title": "GitHub Issues: refresh", "command": "issues.refresh", "words": "github issue 이슈 새로고침" }
+  ]
+}
