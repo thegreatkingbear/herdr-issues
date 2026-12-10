@@ -9,3 +9,15 @@ Herdr 앱용 GitHub 이슈 패널 mod. 사용 설명은 README.md.
 - 화면 확인: `herdr-app do layout.select --stack panel-body --child issues`,
   `herdr-app do layout.show --id panel`, `herdr-app shot <file.png>`, 오류는 `herdr-app status`의 `errors`.
 - 패널은 읽기 전용이다. GitHub에 쓰는 기능(라벨 바꾸기 등)을 넣으려면 먼저 사용자에게 묻는다.
+- 패널에 보이는 문구(라벨·툴팁·오류)와 README는 영어로 쓴다.
+
+## 작업은 GitHub 이슈에서 시작한다
+
+- 기능을 더하거나 작업을 시작하기 전에 맞는 이슈를 찾는다. 없으면 `gh issue create`로 만든다(묻지 않아도 된다).
+  제목과 본문은 영어로 쓴다.
+- 라벨은 패널이 묶는 기준을 따른다. 유형 하나(`bug`·`feature`·`idea`·`tech-debt`·`performance`·`test-failure`·
+  `verification`·`inbox`), `priority:P0`~`P3` 하나, 해당하는 `area:ui`·`area:data`·`area:install`,
+  사용자 결정이 필요하면 `needs-decision`. 다른 이슈를 기다리면 GitHub의 "blocked by"로 잇는다.
+- 브랜치 이름에 이슈 번호를 넣고(`feature/12-short-name`, `fix/12-short-name`), 커밋에 `#N`을 쓰고,
+  PR 본문에 `Closes #N`을 쓴다. 병합은 사용자가 요청할 때만 한다.
+- 작업 중 새로 발견한 일은 지금 범위가 아니면 따로 이슈로 남긴다.
