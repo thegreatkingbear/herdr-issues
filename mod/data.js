@@ -20,13 +20,10 @@ parent{number title state}
 subIssuesSummary{total completed}
 }}}}`;
 
-// The repository of a folder: `owner/name`, or null when it is not on GitHub.
-export async function repoOf(cwd, on) {
-  const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd, on });
-  if (top.code !== 0) return { root: null, repo: null };
-  const root = top.stdout.trim();
+// The GitHub repository of a git root: `owner/name`, or null (with gh's error) when it is not on GitHub.
+export async function repoOf(root, on) {
   const view = await exec("gh", ["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"], { cwd: root, on, timeout: TIMEOUT });
-  return { root, repo: view.code === 0 ? view.stdout.trim() || null : null, error: view.code === 0 ? null : (view.stderr || view.stdout).trim() };
+  return { repo: view.code === 0 ? view.stdout.trim() || null : null, error: view.code === 0 ? null : (view.stderr || view.stdout).trim() };
 }
 
 export async function fetchIssues(repo, root, on) {

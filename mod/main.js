@@ -7,6 +7,10 @@
 //   due()       on a timer: reads again when the folder changed, or every few minutes while shown
 //   render()    the header, the view switch, a one-line summary and the grouped list
 //
+// Switching projects is instant for a folder seen before: which repository a folder belongs to
+// is remembered (↻ looks it up again), and the last few repositories' issues are kept and shown
+// at once while GitHub is read again in the background.
+//
 // Priority comes from `priority:P0`..`priority:P3` labels, dependencies from GitHub's own
 // "blocked by" relations and sub-issues. Nothing here writes to GitHub.
 
@@ -16,6 +20,14 @@ import { spaces, panes, focused, exec, theme, props, window, layout, nextCommand
 import { repoOf, fetchIssues, grouped, VIEWS, ago } from "./data.js";
 
 const EVERY = 5 * 60 * 1000;
+const FRESH = 60 * 1000;       // a repository read this recently isn't read again on a switch
+const KEEP_REPOS = 6;          // repositories whose issues are kept between switches and restarts
+const KEEP_PLACES = 60;        // folders whose repository is remembered
+const KEEP_BYTES = 2 << 20;    // most `localStorage` the kept issues may take
+
+function load(name, fallback) {
+  try { return JSON.parse(localStorage.getItem(name) ?? "null") ?? fallback; } catch { return fallback; }
+}
 
 function location() {
   const space = spaces().find(s => s.active), f = focused();
@@ -41,6 +53,9 @@ export default class Issues extends View {
     this.issues = []; this.repo = null; this.root = null; this.on = null; this.key = null;
     this.loading = false; this.error = null; this.fetched = 0; this.flash = null;
     this.expanded = new Set();
+    // Folder (`{cwd, on}`) → { root, repo }, and repo → { issues, fetched }, most recent last.
+    this.places = load("places", {});
+    this.cache = new Map(load("cache", []));
     this.scroll = ScrollHandle.new();
     if (checking()) return;
     this.refresh(cx);
@@ -68,25 +83,36 @@ export default class Issues extends View {
     const moved = key !== this.key;
     if (this.loading && !moved && !force) return;
     this.key = key;
-    if (!cwd) { this.repo = null; this.issues = []; this.error = "No folder is open"; cx.notify(); return; }
+    if (!cwd) { this.show(null, null, on); this.error = "No folder is open"; this.ticket = null; this.loading = false; cx.notify(); return; }
+    // A folder seen before: show its repository's kept issues now, and skip the lookups.
+    const place = force ? null : this.places[key];
+    if (moved) this.show(place?.repo ?? null, place?.root ?? null, on);
+    if (moved && place && Date.now() - this.fetched < FRESH) { this.ticket = null; this.loading = false; cx.notify(); return; }
     const ticket = this.ticket = {};
     this.loading = true; cx.notify();
     cx.spawn(async cx => {
       try {
-        // The repository of a folder rarely changes: ask `gh` again only when the git root does.
-        const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd, on });
-        const root = top.code === 0 ? top.stdout.trim() : null;
-        if (!root) { if (this.ticket === ticket) { this.repo = null; this.root = null; this.issues = []; this.error = "Not a git repository"; } return; }
-        if (root !== this.root || on !== this.on || !this.repo) {
-          const found = await repoOf(root, on);
+        let root = place?.root, repo = place?.repo;
+        if (!repo) {
+          const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd, on });
           if (this.ticket !== ticket) return;
-          if (!found.repo) { this.root = root; this.on = on; this.repo = null; this.issues = []; this.error = /no git remotes/i.test(found.error ?? "") ? "This git repository has no remote. Add one with `git remote add origin <url>`, then refresh." : `Couldn't find the GitHub repository${found.error ? `: ${found.error}` : ""}`; return; }
-          if (found.repo !== this.repo) { this.issues = []; this.flash = null; this.expanded.clear(); }
-          this.root = root; this.on = on; this.repo = found.repo;
+          root = top.code === 0 ? top.stdout.trim() : null;
+          if (!root) { this.forget(key); this.show(null, null, on); this.error = "Not a git repository"; return; }
+          // Several folders share a git root: ask `gh` only for a root not seen yet (or on ↻).
+          repo = force ? null : Object.values(this.places).find(p => p.root === root && p.on === on)?.repo;
+          if (!repo) {
+            const found = await repoOf(root, on);
+            if (this.ticket !== ticket) return;
+            if (!found.repo) { this.forget(key); this.show(null, root, on); this.error = /no git remotes/i.test(found.error ?? "") ? "This git repository has no remote. Add one with `git remote add origin <url>`, then refresh." : `Couldn't find the GitHub repository${found.error ? `: ${found.error}` : ""}`; return; }
+            repo = found.repo;
+          }
+          this.remember(key, root, repo, on);
+          if (repo !== this.repo) this.show(repo, root, on);
         }
-        const issues = await fetchIssues(this.repo, this.root, this.on);
+        const issues = await fetchIssues(repo, root, on), fetched = Date.now();
+        this.keep(repo, issues, fetched);   // kept even if the panel has moved on meanwhile
         if (this.ticket !== ticket) return;
-        this.issues = issues; this.error = null; this.fetched = Date.now();
+        this.issues = issues; this.error = null; this.fetched = fetched;
       } catch (e) {
         if (this.ticket === ticket) { this.error = String(e?.message ?? e); this.fetched = Date.now(); }
       } finally {
@@ -94,6 +120,41 @@ export default class Issues extends View {
         cx.notify();
       }
     });
+  }
+
+  // Switch the panel to a repository, with its kept issues if there are any.
+  show(repo, root, on) {
+    if (repo !== this.repo) { this.flash = null; this.expanded.clear(); }
+    const kept = repo ? this.cache.get(repo) : null;
+    this.repo = repo; this.root = root; this.on = on; this.error = null;
+    this.issues = kept?.issues ?? []; this.fetched = kept?.fetched ?? 0;
+  }
+
+  remember(key, root, repo, on) {
+    delete this.places[key];
+    this.places[key] = { root, repo, on };
+    const keys = Object.keys(this.places);
+    for (const k of keys.slice(0, Math.max(0, keys.length - KEEP_PLACES))) delete this.places[k];
+    localStorage.setItem("places", JSON.stringify(this.places));
+  }
+
+  forget(key) {
+    if (!(key in this.places)) return;
+    delete this.places[key];
+    localStorage.setItem("places", JSON.stringify(this.places));
+  }
+
+  // Keep a repository's issues for the next switch; the oldest go when there are too many.
+  keep(repo, issues, fetched) {
+    this.cache.delete(repo);
+    this.cache.set(repo, { issues, fetched });
+    while (this.cache.size > KEEP_REPOS) this.cache.delete(this.cache.keys().next().value);
+    let text = JSON.stringify([...this.cache]);
+    while (text.length > KEEP_BYTES && this.cache.size > 1) {
+      this.cache.delete(this.cache.keys().next().value);
+      text = JSON.stringify([...this.cache]);
+    }
+    localStorage.setItem("cache", text.length > KEEP_BYTES ? "[]" : text);
   }
 
   setView(view, cx) {
@@ -194,7 +255,14 @@ export default class Issues extends View {
   }
 
   render(cx) {
-    if (!checking() && JSON.stringify(location()) !== this.key) this.refresh(cx);
+    // A new folder: read it after this render. `cx.notify()` throws during render, and a task's
+    // body runs at once up to its first await, so it waits a tick first (calling refresh here
+    // directly left the panel stuck on "Loading issues…" until ↻).
+    const here = JSON.stringify(location());
+    if (!checking() && here !== this.key && here !== this.queued) {
+      this.queued = here;
+      cx.spawn(async cx => { await cx.sleep(0); this.queued = null; this.refresh(cx); });
+    }
     const t = theme(), bare = props()?.bare === true;
     const issues = this.issues, groups = grouped(this.view, issues);
     const blocked = issues.filter(i => i.blockedBy.length).length;
