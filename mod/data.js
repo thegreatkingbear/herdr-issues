@@ -1,6 +1,6 @@
 // What GitHub knows about the open issues of the repository the focused pane is in, read
 // with `gh` (its own login) in one GraphQL query per 100 issues, and the ways to group them.
-// Nothing here changes anything on GitHub.
+// The only writes to GitHub are setPriority (the `priority:*` labels) and editIssue (title, body).
 
 import { exec } from "herdr";
 
@@ -42,6 +42,50 @@ export async function fetchIssues(repo, root, on) {
     cursor = issues.pageInfo.endCursor;
   }
   return all;
+}
+
+async function gh(args, root, on) {
+  const r = await exec("gh", args, { cwd: root, on, timeout: TIMEOUT });
+  if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim() || `gh exited ${r.code}`);
+  return r.stdout;
+}
+
+// The priority labels the panel reads, with the look a repository gets when it lacks one.
+export const PRIORITY_LABELS = [
+  { name: "priority:P0", color: "b60205", description: "Urgent: breaks things or blocks other work" },
+  { name: "priority:P1", color: "d93f0b", description: "High: next in the current line of work" },
+  { name: "priority:P2", color: "fbca04", description: "Medium: when its turn comes" },
+  { name: "priority:P3", color: "c2e0c6", description: "Low: when there is time, or still an idea" },
+];
+const isPriority = name => /^priority:P[0-3]$/i.test(name);
+
+// Make `priority` (0-3, or null for none) the issue's only priority label. The labels are read
+// from GitHub first, so a label someone added since the panel last read the issue is kept.
+export async function setPriority(repo, number, priority, root, on) {
+  const now = JSON.parse(await gh(["api", `repos/${repo}/issues/${number}/labels?per_page=100`, "--jq", "[.[].name]"], root, on));
+  const want = priority === null ? null : PRIORITY_LABELS[priority];
+  if (want && !now.includes(want.name)) {
+    const has = await exec("gh", ["api", `repos/${repo}/labels/${encodeURIComponent(want.name)}`], { cwd: root, on, timeout: TIMEOUT });
+    if (has.code !== 0) {
+      await gh(["api", "-X", "POST", `repos/${repo}/labels`, "-f", `name=${want.name}`, "-f", `color=${want.color}`, "-f", `description=${want.description}`], root, on);
+    }
+    await gh(["api", "-X", "POST", `repos/${repo}/issues/${number}/labels`, "-f", `labels[]=${want.name}`], root, on);
+  }
+  for (const name of now.filter(x => isPriority(x) && x !== want?.name)) {
+    await gh(["api", "-X", "DELETE", `repos/${repo}/issues/${number}/labels/${encodeURIComponent(name)}`], root, on);
+  }
+}
+
+const sameText = (a, b) => (a ?? "").replace(/\r\n/g, "\n").trim() === (b ?? "").replace(/\r\n/g, "\n").trim();
+
+// Change an issue's title and body. `base` is what they were when editing started: if GitHub
+// has something else now, someone changed it meanwhile and nothing is written.
+export async function editIssue(repo, number, { title, body }, base, root, on) {
+  const now = JSON.parse(await gh(["api", `repos/${repo}/issues/${number}`, "--jq", "{title, body}"], root, on));
+  if (!sameText(now.title, base.title) || !sameText(now.body, base.body)) {
+    throw new Error("This issue was changed on GitHub after you started editing. Copy your text, cancel, refresh, and edit again.");
+  }
+  await gh(["api", "-X", "PATCH", `repos/${repo}/issues/${number}`, "-f", `title=${title}`, "-f", `body=${body}`], root, on);
 }
 
 function normalize(n) {
