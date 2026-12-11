@@ -8,5 +8,5 @@ Herdr 앱용 GitHub 이슈 패널 mod. 사용 설명은 README.md.
   고친 뒤 `python3 install.py --check`로 설치·검사하고, `node tests/grouping.test.mjs`를 실행한다.
 - 화면 확인: `herdr-app do layout.select --stack panel-body --child issues`,
   `herdr-app do layout.show --id panel`, `herdr-app shot <file.png>`, 오류는 `herdr-app status`의 `errors`.
-- 패널이 GitHub에 쓰는 것은 펼친 카드의 우선순위 라벨(`priority:*`)과 제목·본문 편집뿐이다(`mod/data.js`의
-  `setPriority`, `editIssue`, #7). 그 밖의 쓰기 기능(다른 라벨, 닫기, 댓글 등)을 넣으려면 먼저 사용자에게 묻는다.
+- 패널이 GitHub에 쓰는 것은 펼친 카드에서 하는 이슈의 라벨(우선순위 포함, 없는 라벨 만들기)과 제목·본문 편집뿐이다
+  (`mod/data.js`, #7). 그 밖의 쓰기 기능(닫기, 댓글, 담당자, 라벨 지우기·이름 바꾸기 등)을 넣으려면 먼저 사용자에게 묻는다.

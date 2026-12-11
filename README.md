@@ -2,7 +2,7 @@
 
 A Herdr app mod that shows GitHub issues in the right-hand panel.
 It reads the open issues of the repository the focused terminal is in with `gh`, and groups them four ways.
-From an unfolded card you can also set an issue's priority and edit its title and body; nothing else is written to GitHub.
+From an unfolded card you can also set an issue's priority and labels and edit its title and body; nothing else is written to GitHub.
 
 | View | Grouped by |
 |---|---|
@@ -19,6 +19,8 @@ From an unfolded card you can also set an issue's priority and edit its title an
   click the card again to fold it.
 - In an unfolded card, **Priority** P0–P3 · None sets the issue's `priority:*` label (its other
   `priority:*` labels are removed; a missing `priority:P*` label is created in the repository).
+  **Edit labels** lists the repository's labels (priority ones left out): click one to add or remove it,
+  type to filter, and Enter or **+ Create "…"** makes a label the repository doesn't have and adds it.
   **Edit** turns the title and body into fields: Save (or ⌘↩) writes them to GitHub, Cancel drops them.
   Save is refused if the issue was changed on GitHub after editing started.
 - Labels are free-form on GitHub. The panel only gives meaning to `priority:P0`–`P3`, `area:*`,

@@ -1,7 +1,7 @@
 // The Issues panel: the open GitHub issues of the repository the focused pane is in, grouped
 // four ways (priority, flow, area, type), with what blocks what. A click on an issue unfolds
-// its body under it, where its priority can be set and its title and body edited (and a button
-// opens it on GitHub); a click on a `#N` it waits on jumps to that issue in the list.
+// its body under it, where its priority and labels can be set and its title and body edited
+// (and a button opens it on GitHub); a click on a `#N` it waits on jumps to that issue in the list.
 //
 //   refresh()   finds the repository (git, then `gh repo view`) and reads its issues (data.js)
 //   due()       on a timer: reads again when the folder changed, or every few minutes while shown
@@ -13,12 +13,13 @@
 //
 // Priority comes from `priority:P0`..`priority:P3` labels, dependencies from GitHub's own
 // "blocked by" relations and sub-issues. The panel writes to GitHub only when asked to in an
-// unfolded card: the priority label, and the title and body (data.js setPriority, editIssue).
+// unfolded card: its labels (priority among them), and its title and body (data.js).
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, ScrollHandle, TextView, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { spaces, panes, focused, exec, theme, props, window, layout, nextCommand, checking } from "herdr";
-import { repoOf, fetchIssues, grouped, VIEWS, ago, setPriority, editIssue, PRIORITY_LABELS } from "./data.js";
+import { repoOf, fetchIssues, grouped, VIEWS, ago, setPriority, editIssue, PRIORITY_LABELS, isPriority,
+  listLabels, createLabel, addLabel, removeLabel } from "./data.js";
 
 const EVERY = 5 * 60 * 1000;
 const FRESH = 60 * 1000;       // a repository read this recently isn't read again on a switch
@@ -57,6 +58,9 @@ export default class Issues extends View {
     // Writes to GitHub: an issue being saved (number → "priority" | "edit"), the last failure
     // per issue, and the one issue whose title and body are being edited.
     this.saving = new Map(); this.failed = new Map(); this.editing = null;
+    // The one card whose label picker is open ({ number, filter: InputState, text }), and each
+    // repository's labels once the picker has read them (repo → array, or "loading").
+    this.picking = null; this.repoLabels = new Map();
     // Folder (`{cwd, on}`) → { root, repo }, and repo → { issues, fetched }, most recent last.
     this.places = load("places", {});
     this.cache = new Map(load("cache", []));
@@ -128,7 +132,7 @@ export default class Issues extends View {
 
   // Switch the panel to a repository, with its kept issues if there are any.
   show(repo, root, on) {
-    if (repo !== this.repo) { this.flash = null; this.expanded.clear(); this.failed.clear(); this.stopEditing(); }
+    if (repo !== this.repo) { this.flash = null; this.expanded.clear(); this.failed.clear(); this.stopEditing(); this.stopPicking(); }
     const kept = repo ? this.cache.get(repo) : null;
     this.repo = repo; this.root = root; this.on = on; this.error = null;
     this.issues = kept?.issues ?? []; this.fetched = kept?.fetched ?? 0;
@@ -198,8 +202,8 @@ export default class Issues extends View {
     this.saving.set(number, kind); this.failed.delete(number); cx.notify();
     cx.spawn(async cx => {
       try {
-        await work(repo, root, on);
-        done(repo);
+        const result = await work(repo, root, on, cx);
+        done(repo, result);
         this.reread(cx);
       } catch (e) {
         if (repo === this.repo) this.failed.set(number, String(e?.message ?? e));
@@ -214,10 +218,85 @@ export default class Issues extends View {
     if (priority === i.priority) return;
     this.write(i.number, "priority", cx, (repo, root, on) => setPriority(repo, i.number, priority, root, on), repo =>
       this.patch(repo, i.number, x => {
-        const labels = x.labels.filter(l => !/^priority:P[0-3]$/i.test(l.name));
+        const labels = x.labels.filter(l => !isPriority(l.name));
         if (priority !== null) labels.unshift({ name: PRIORITY_LABELS[priority].name, color: `#${PRIORITY_LABELS[priority].color}` });
         return { labels, names: labels.map(l => l.name), priority };
       }));
+  }
+
+  // The label picker of a card: the repository's labels (read once per repository), filtered
+  // by what is typed; a click adds or removes one, Enter adds the first match or creates it.
+  startPicking(i, cx) {
+    this.stopPicking();
+    const filter = InputState.new({ placeholder: "Filter, or a new label name" });
+    const picking = this.picking = { number: i.number, filter, text: "", focused: false };
+    filter.on("change", (_e, cx) => { picking.text = filter.value(); cx.notify(); });
+    filter.on("focus", (_e, cx) => { picking.focused = true; cx.notify(); });
+    filter.on("blur", (_e, cx) => { picking.focused = false; cx.notify(); });
+    filter.on("submit", (_e, cx) => {
+      const issue = this.issues.find(x => x.number === picking.number);
+      const [first] = this.choices(picking);
+      if (!issue || !picking.text.trim()) return;
+      if (first?.exact) this.toggleLabel(issue, first.label, cx); else this.newLabel(issue, picking.text.trim(), cx);
+    });
+    this.loadLabels(cx);
+    cx.timer.after(40, () => filter.focus());
+    cx.notify();
+  }
+
+  stopPicking() {
+    if (!this.picking) return;
+    this.picking.filter.release();
+    this.picking = null;
+  }
+
+  loadLabels(cx, again = false) {
+    const repo = this.repo, root = this.root, on = this.on;
+    if (!repo || (!again && this.repoLabels.has(repo))) return;
+    this.repoLabels.set(repo, "loading");
+    cx.spawn(async cx => {
+      try { this.repoLabels.set(repo, await listLabels(repo, root, on)); }
+      catch (e) { this.repoLabels.delete(repo); if (this.picking) this.failed.set(this.picking.number, String(e?.message ?? e)); }
+      cx.notify();
+    });
+  }
+
+  // The labels to show in a picker, priority labels left out: matches of the typed text first.
+  choices(picking) {
+    const all = this.repoLabels.get(this.repo);
+    if (!Array.isArray(all)) return [];
+    const q = picking.text.trim().toLowerCase();
+    return all.filter(l => !isPriority(l.name) && (!q || l.name.toLowerCase().includes(q)))
+      .map(l => ({ label: l, exact: l.name.toLowerCase() === q }))
+      .sort((a, b) => b.exact - a.exact || (q ? a.label.name.toLowerCase().indexOf(q) - b.label.name.toLowerCase().indexOf(q) : 0));
+  }
+
+  toggleLabel(i, label, cx) {
+    const has = i.names.includes(label.name);
+    this.write(i.number, "labels", cx, (repo, root, on) => (has ? removeLabel : addLabel)(repo, i.number, label.name, root, on), repo =>
+      this.patch(repo, i.number, x => {
+        const labels = has ? x.labels.filter(l => l.name !== label.name) : [...x.labels, { name: label.name, color: label.color }];
+        return { labels, names: labels.map(l => l.name) };
+      }));
+  }
+
+  newLabel(i, name, cx) {
+    this.write(i.number, "labels", cx, async (repo, root, on, cx) => {
+      // The list may be stale: a label someone made meanwhile is just added (and the list read again).
+      let made;
+      try { made = await createLabel(repo, { name }, root, on); }
+      catch (e) { if (!/already_exists/i.test(String(e?.message ?? e))) throw e; made = { name, color: "#ededed" }; this.loadLabels(cx, true); }
+      const known = this.repoLabels.get(repo);
+      if (Array.isArray(known) && !known.some(l => l.name.toLowerCase() === name.toLowerCase())) known.push(made);
+      await addLabel(repo, i.number, name, root, on);
+      return made;
+    }, (repo, made) => {
+      this.patch(repo, i.number, x => {
+        const labels = [...x.labels, { name, color: made.color }];
+        return { labels, names: labels.map(l => l.name) };
+      });
+      if (this.picking?.number === i.number) { this.picking.filter.set_value(""); this.picking.text = ""; }
+    });
   }
 
   startEditing(i, cx) {
@@ -351,6 +430,7 @@ export default class Issues extends View {
         .child(div().text_size(10.5).text_color(t.dim).mr(2).child("Priority"))
         .children(choices)
         .when(saving === "priority", el => el.child(svg("mods/workspace-chrome/spinner.svg").ml(2).size(11).text_color(t.dim).spin(900))))
+      .child(this.labelRow(i, t, saving))
       .child(editing
         ? v_flex().gap(6)
             .child(field("title", Input.new(editing.title)))
@@ -370,6 +450,47 @@ export default class Issues extends View {
         : h_flex().gap(6)
             .child(this.chip(`edit-${i.number}`, "Edit", t.muted, t, { tip: "Edit the title and body", click: cx => this.startEditing(i, cx) }))
             .child(this.chip(`gh-${i.number}`, "Open on GitHub ↗", t.accent, t, { strong: true, click: () => this.open(i.url) })));
+  }
+
+  // Labels: a button that opens the picker; the issue's labels already show on the card above.
+  labelRow(i, t, saving) {
+    const picking = this.picking?.number === i.number ? this.picking : null;
+    const row = h_flex().gap(4).items_center()
+      .child(div().text_size(10.5).text_color(t.dim).mr(2).child("Labels"))
+      .child(this.chip(`labels-${i.number}`, picking ? "Done" : "Edit labels", picking ? t.accent : t.muted, t, {
+        strong: Boolean(picking), tip: picking ? "Close the label list" : "Add or remove labels",
+        click: cx => { if (picking) this.stopPicking(); else this.startPicking(i, cx); cx.notify(); },
+      }))
+      .when(saving === "labels", el => el.child(svg("mods/workspace-chrome/spinner.svg").ml(2).size(11).text_color(t.dim).spin(900)));
+    if (!picking) return row;
+    const known = this.repoLabels.get(this.repo);
+    const typed = picking.text.trim();
+    const choices = this.choices(picking);
+    const chips = choices.map(({ label: l }) => {
+      const on = i.names.includes(l.name);
+      return h_flex().id(`pick-${i.number}-${l.name}`).gap(4).h(20).px(6).items_center().rounded(5).text_size(10.5)
+        .text_color(on ? t.foreground : t.muted).bg(on ? l.color + "33" : t.background)
+        .border_1().border_color(on ? l.color : t.border)
+        .when(Boolean(l.description), el => el.tooltip(l.description))
+        .when(!saving, el => el.cursor_pointer().hover(s => s.bg(t.hover)).on_click((_e, cx) => { cx.stop_propagation(); this.toggleLabel(i, l, cx); }))
+        .child(div().size(8).rounded_full().bg(l.color).border_1().border_color(t.input))
+        .child(l.name)
+        .when(on, el => el.child(div().text_color(t.dim).child("✓")));
+    });
+    if (typed && Array.isArray(known) && !choices.some(c => c.exact)) {
+      chips.push(this.chip(`new-${i.number}`, `+ Create "${typed}"`, t.accent, t,
+        { strong: true, tip: "Create this label in the repository and add it", click: saving ? null : cx => this.newLabel(i, typed, cx) }));
+    }
+    return v_flex().gap(6)
+      .child(row)
+      .child(div().id(`filter-${i.number}`).w_full().h(26).px(8).flex().items_center().rounded(6).border_1()
+        .border_color(picking.focused ? t.accent : t.input).bg(t.background).cursor_text()
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .child(Input.new(picking.filter).w_full().text_size(12).text_color(t.foreground)))
+      .child(known === "loading" || known === undefined
+        ? div().text_size(11).text_color(t.dim).child("Reading labels…")
+        : chips.length ? h_flex().flex_wrap().gap(4).children(chips)
+        : div().text_size(11).text_color(t.dim).child("No labels"));
   }
 
   render(cx) {
