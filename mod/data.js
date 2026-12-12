@@ -2,6 +2,10 @@
 // with `gh` (its own login) in one GraphQL query per 100 issues, and the ways to group them.
 // The only writes to GitHub are an issue's labels (setPriority, addLabel, removeLabel, and
 // createLabel for a label the repository lacks) and its title and body (editIssue).
+//
+// Any repository works without settings: GitHub's own issue types, "blocked by" relations and
+// sub-issues come first, and labels are read by the spellings repositories commonly use
+// (priorityOf, typeOf, areaOf below).
 
 import { exec } from "herdr";
 
@@ -12,6 +16,7 @@ const QUERY = `query($owner:String!,$name:String!,$cursor:String){repository(own
 issues(first:100,after:$cursor,states:OPEN,orderBy:{field:UPDATED_AT,direction:DESC}){
 pageInfo{hasNextPage endCursor}
 nodes{number title url body createdAt updatedAt
+issueType{name}
 comments{totalCount}
 assignees(first:5){nodes{login}}
 labels(first:30){nodes{name color}}
@@ -51,7 +56,66 @@ async function gh(args, root, on) {
   return r.stdout;
 }
 
-// The priority labels the panel reads, with the look a repository gets when it lacks one.
+// ---- What labels say, by common conventions ----
+
+// Words that name a priority level, after a `priority` prefix or before a `priority` suffix.
+// Kubernetes' names (`priority/critical-urgent`...) are among them.
+const PRIORITY_WORDS = [
+  ["critical", "urgent", "blocker", "highest", "showstopper", "critical-urgent"],
+  ["high", "important", "major", "important-soon"],
+  ["medium", "normal", "moderate", "mid", "important-longterm"],
+  ["low", "lowest", "minor", "trivial", "backlog", "someday", "awaiting-more-evidence"],
+];
+
+function priorityWord(word) {
+  const w = word.trim().replace(/\s+/g, "-");
+  const n = /^p?([0-9])$/.exec(w);
+  if (n) return Math.min(3, Number(n[1]));
+  const k = PRIORITY_WORDS.findIndex(words => words.includes(w));
+  return k < 0 ? null : k;
+}
+
+// The priority a label names, 0 (most urgent) to 3, or null: `priority:P1`, `P1`, `P1: High`,
+// `priority-2`, `priority: high`, `priority/critical-urgent`, `high priority`, `prio:low`...
+// Levels past 3 (`P4`) count as 3.
+export function priorityOf(name) {
+  const s = name.trim().toLowerCase();
+  const bare = /^p([0-9])(?![a-z0-9])/.exec(s);
+  if (bare) return Math.min(3, Number(bare[1]));
+  const before = /^(?:priority|prio|pri)\s*[:/\-_ ]\s*(.+)$/.exec(s);
+  if (before) return priorityWord(before[1]);
+  const after = /^(.+?)[\s\-_]+priority$/.exec(s);
+  if (after) return priorityWord(after[1]);
+  return null;
+}
+
+// A type label's name without its prefix (`type:bug`, `kind/feature`, or one of the common
+// bare type names), or null.
+export const TYPE_ORDER = ["bug", "security", "performance", "feature", "enhancement", "task", "refactor", "tech-debt", "chore", "documentation", "question"];
+
+export function typeOf(name) {
+  const m = /^(?:type|kind)\s*[:/]\s*(.+)$/i.exec(name.trim());
+  if (m) return m[1].trim();
+  return TYPE_ORDER.includes(name.trim().toLowerCase()) ? name.trim() : null;
+}
+
+// An area label's name without its prefix (`area:ui`, `area/ui`, `component:api`, `scope:docs`), or null.
+export function areaOf(name) {
+  const m = /^(?:area|component|scope)\s*[:/]\s*(.+)$/i.exec(name.trim());
+  return m ? m[1].trim() : null;
+}
+
+// What an issue's labels (and GitHub issue type, which wins over type labels) say.
+export function classify(names, issueType = null) {
+  const levels = names.map(priorityOf).filter(p => p !== null);
+  return {
+    priority: levels.length ? Math.min(...levels) : null,
+    areas: [...new Set(names.map(areaOf).filter(Boolean))],
+    types: issueType ? [issueType] : [...new Set(names.map(typeOf).filter(Boolean))],
+  };
+}
+
+// The look a priority label gets when a repository has none at all.
 export const PRIORITY_LABELS = [
   { name: "priority:P0", color: "b60205", description: "Urgent: breaks things or blocks other work" },
   { name: "priority:P1", color: "d93f0b", description: "High: next in the current line of work" },
@@ -59,7 +123,20 @@ export const PRIORITY_LABELS = [
   { name: "priority:P3", color: "c2e0c6", description: "Low: when there is time, or still an idea" },
 ];
 
-export const isPriority = name => /^priority:P[0-3]$/i.test(name);
+export const isPriority = name => priorityOf(name) !== null;
+
+// The repository's label for a priority level, or null. With several (`P2` and `P4` are both
+// level 2 and 3 alike), the one whose number is the level wins.
+export function priorityLabel(level, labels) {
+  const at = labels.filter(l => priorityOf(l.name) === level);
+  return at.find(l => new RegExp(`(^|[^0-9])${level}([^0-9]|$)`).test(l.name)) ?? at[0] ?? null;
+}
+
+// The levels a repository has labels for; all four when it has no priority labels at all.
+export function priorityLevels(labels) {
+  const have = [0, 1, 2, 3].filter(k => priorityLabel(k, labels));
+  return have.length ? have : [0, 1, 2, 3];
+}
 
 // Every label of a repository: [{ name, color: "#rrggbb", description }].
 export async function listLabels(repo, root, on) {
@@ -84,17 +161,24 @@ export async function removeLabel(repo, number, name, root, on) {
   await gh(["api", "-X", "DELETE", `repos/${repo}/issues/${number}/labels/${encodeURIComponent(name)}`], root, on);
 }
 
-// Make `priority` (0-3, or null for none) the issue's only priority label. The labels are read
-// from GitHub first, so a label someone added since the panel last read the issue is kept.
+// Make `priority` (0-3, or null for none) the issue's only priority label, and return that
+// label ({ name, color }) or null. It is the repository's own label for the level; only a
+// repository with no priority labels at all gets `priority:P<n>` made. The issue's labels are
+// read from GitHub first, so a label someone added since the panel last read it is kept.
 export async function setPriority(repo, number, priority, root, on) {
   const now = JSON.parse(await gh(["api", `repos/${repo}/issues/${number}/labels?per_page=100`, "--jq", "[.[].name]"], root, on));
-  const want = priority === null ? null : PRIORITY_LABELS[priority];
-  if (want && !now.includes(want.name)) {
-    const has = await exec("gh", ["api", `repos/${repo}/labels/${encodeURIComponent(want.name)}`], { cwd: root, on, timeout: TIMEOUT });
-    if (has.code !== 0) await createLabel(repo, want, root, on);
-    await addLabel(repo, number, want.name, root, on);
+  let want = null;
+  if (priority !== null) {
+    const all = await listLabels(repo, root, on);
+    want = priorityLabel(priority, all);
+    if (!want && all.some(l => isPriority(l.name))) {
+      throw new Error(`This repository has no label for P${priority}. Make one (for example "priority:P${priority}") with Edit labels, then set it again.`);
+    }
+    want ??= await createLabel(repo, PRIORITY_LABELS[priority], root, on);
+    if (!now.includes(want.name)) await addLabel(repo, number, want.name, root, on);
   }
   for (const name of now.filter(x => isPriority(x) && x !== want?.name)) await removeLabel(repo, number, name, root, on);
+  return want && { name: want.name, color: want.color };
 }
 
 const sameText = (a, b) => (a ?? "").replace(/\r\n/g, "\n").trim() === (b ?? "").replace(/\r\n/g, "\n").trim();
@@ -112,7 +196,7 @@ export async function editIssue(repo, number, { title, body }, base, root, on) {
 function normalize(n) {
   const labels = n.labels.nodes.map(l => ({ name: l.name, color: `#${l.color}` }));
   const names = labels.map(l => l.name);
-  const p = names.map(x => /^priority:P([0-3])$/i.exec(x)).find(Boolean);
+  const issueType = n.issueType?.name ?? null;
   return {
     number: n.number,
     title: n.title,
@@ -124,9 +208,8 @@ function normalize(n) {
     assignees: n.assignees.nodes.map(a => a.login),
     labels,
     names,
-    priority: p ? Number(p[1]) : null,
-    areas: names.filter(x => x.startsWith("area:")),
-    types: names.filter(x => TYPE_ORDER.includes(x)),
+    issueType,
+    ...classify(names, issueType),
     blockedBy: n.blockedBy.nodes.filter(d => d.state === "OPEN"),
     blockedByDone: n.blockedBy.nodes.filter(d => d.state !== "OPEN").length,
     blocking: n.blocking.nodes.filter(d => d.state === "OPEN"),
@@ -135,14 +218,11 @@ function normalize(n) {
   };
 }
 
-// The order the type labels are shown in (the repository's own type labels, AGENTS.md D629).
-export const TYPE_ORDER = ["bug", "test-failure", "verification", "balance", "performance", "feature", "tech-debt", "idea", "inbox"];
-
 // Release work and things that are broken go first, then what holds up the most other work.
 function weight(i) {
   return (i.priority ?? 4) * 100
     - (i.names.includes("release") ? 20 : 0)
-    - (i.names.includes("bug") || i.names.includes("test-failure") ? 10 : 0)
+    - (i.types.some(x => x.toLowerCase() === "bug") ? 10 : 0)
     - Math.min(9, i.blocking.length * 3);
 }
 
@@ -177,23 +257,28 @@ export function grouped(view, issues) {
     return by(["P0", "P1", "P2", "P3"], i => i.priority === null ? [] : [`P${i.priority}`],
       k => ({ P0: "P0 · Urgent", P1: "P1 · High", P2: "P2 · Medium", P3: "P3 · Low" })[k], "No priority");
   }
-  if (view === "area") {
-    const areas = [...new Set(issues.flatMap(i => i.areas))].sort();
-    return by(areas, i => i.areas, k => k.slice(5), "No area");
+  if (view === "area" || view === "type") {
+    // Grouped case-blind (an issue type "Bug" and a label "bug" are one group), titled as first seen.
+    const field = view === "area" ? "areas" : "types";
+    const titles = new Map();
+    for (const i of issues) for (const x of i[field]) if (!titles.has(x.toLowerCase())) titles.set(x.toLowerCase(), x);
+    const rank = k => view === "type" && TYPE_ORDER.includes(k) ? TYPE_ORDER.indexOf(k) : TYPE_ORDER.length;
+    const keys = [...titles.keys()].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+    return by(keys, i => [...new Set(i[field].map(x => x.toLowerCase()))], k => titles.get(k), view === "area" ? "No area" : "No type");
   }
-  if (view === "type") {
-    return by(TYPE_ORDER, i => i.types, k => k, "No type");
-  }
-  // flow: what can start now, what waits on a decision, what waits on other issues.
+  // flow, from GitHub's own relations: what can start now, what waits on its open sub-issues,
+  // and what waits on the issues blocking it.
   const blocked = issues.filter(i => i.blockedBy.length);
-  const deciding = issues.filter(i => !i.blockedBy.length && i.names.includes("needs-decision"));
-  const ready = issues.filter(i => !i.blockedBy.length && !i.names.includes("needs-decision"));
+  const split = issues.filter(i => !i.blockedBy.length && hasOpenSubIssues(i));
+  const ready = issues.filter(i => !i.blockedBy.length && !hasOpenSubIssues(i));
   return [
     { id: "ready", title: "Ready to start", issues: sorted(ready) },
-    { id: "decide", title: "Needs decision", issues: sorted(deciding) },
+    { id: "sub", title: "Waiting on sub-issues", issues: sorted(split) },
     { id: "blocked", title: "Waiting on other issues", issues: sorted(blocked) },
   ].filter(g => g.issues.length);
 }
+
+const hasOpenSubIssues = i => Boolean(i.sub && i.sub.completed < i.sub.total);
 
 export function ago(ms) {
   const s = Math.max(0, (Date.now() - ms) / 1000);
