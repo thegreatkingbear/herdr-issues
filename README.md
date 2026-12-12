@@ -25,7 +25,8 @@ From an unfolded card you can also set an issue's priority and labels and edit i
   Save is refused if the issue was changed on GitHub after editing started.
 - Labels are free-form on GitHub. The panel only gives meaning to `priority:P0`–`P3`, `area:*`,
   the type names below and `needs-decision`; any other label shows as a chip on the card. The panel reloads every 5 minutes (only while shown),
-  when you move to another folder, and when you click ↻.
+  when you move to another folder, a few seconds after a commit, merge, pull or push moves the repository's
+  branches (checked every 20 seconds with `git`, while shown), and when you click ↻.
 
 ## Requirements
 

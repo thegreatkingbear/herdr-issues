@@ -4,7 +4,8 @@
 // (and a button opens it on GitHub); a click on a `#N` it waits on jumps to that issue in the list.
 //
 //   refresh()   finds the repository (git, then `gh repo view`) and reads its issues (data.js)
-//   due()       on a timer: reads again when the folder changed, or every few minutes while shown
+//   due()       on a timer: reads again when the folder changed, every few minutes while shown,
+//               and soon after a commit, merge, pull or push moves the repository's branches
 //   render()    the header, the view switch, a one-line summary and the grouped list
 //
 // Switching projects is instant for a folder seen before: which repository a folder belongs to
@@ -22,6 +23,7 @@ import { repoOf, fetchIssues, grouped, VIEWS, ago, setPriority, editIssue, PRIOR
   listLabels, createLabel, addLabel, removeLabel } from "./data.js";
 
 const EVERY = 5 * 60 * 1000;
+const SETTLE = 5 * 1000;       // after branches move, GitHub takes a moment to close the issues a push names
 const FRESH = 60 * 1000;       // a repository read this recently isn't read again on a switch
 const KEEP_REPOS = 6;          // repositories whose issues are kept between switches and restarts
 const KEEP_PLACES = 60;        // folders whose repository is remembered
@@ -83,7 +85,33 @@ export default class Issues extends View {
   due(cx) {
     const key = JSON.stringify(location());
     if (key !== this.key) return this.refresh(cx);
-    if (this.shown() && Date.now() - this.fetched > EVERY) this.refresh(cx);
+    if (!this.shown()) return;
+    if (Date.now() - this.fetched > EVERY) this.refresh(cx);
+    this.checkRefs(cx);
+  }
+
+  // A commit, merge, pull or push moves a branch: read GitHub again once it has settled, so an
+  // issue closed by it goes without waiting for the next read. Only `git` runs here, not `gh`;
+  // a move while the panel was hidden is seen when it shows again.
+  checkRefs(cx) {
+    const { root, on } = this, at = JSON.stringify({ root, on });
+    if (!root || this.refsChecking) return;
+    this.refsChecking = true;
+    cx.spawn(async cx => {
+      try {
+        const r = await exec("git", ["for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/remotes"], { cwd: root, on });
+        if (r.code !== 0) return;
+        const seen = this.refs;
+        this.refs = { at, list: r.stdout };
+        if (seen?.at !== at || seen.list === r.stdout) return;
+        await cx.sleep(SETTLE);
+        if (JSON.stringify({ root: this.root, on: this.on }) === at) this.reread(cx);
+      } catch {
+        // git couldn't run or the machine is away: the timed read still comes
+      } finally {
+        this.refsChecking = false;
+      }
+    });
   }
 
   refresh(cx, force = false) {
