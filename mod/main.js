@@ -12,15 +12,16 @@
 // is remembered (↻ looks it up again), and the last few repositories' issues are kept and shown
 // at once while GitHub is read again in the background.
 //
-// Priority comes from `priority:P0`..`priority:P3` labels, dependencies from GitHub's own
-// "blocked by" relations and sub-issues. The panel writes to GitHub only when asked to in an
-// unfolded card: its labels (priority among them), and its title and body (data.js).
+// Priority, type and area come from labels in their common spellings (type from GitHub's issue
+// type first), dependencies from GitHub's own "blocked by" relations and sub-issues (data.js).
+// The panel writes to GitHub only when asked to in an unfolded card: its labels (priority
+// among them), and its title and body (data.js).
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, ScrollHandle, TextView, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { spaces, panes, focused, exec, theme, props, window, layout, nextCommand, checking } from "herdr";
-import { repoOf, fetchIssues, grouped, VIEWS, ago, setPriority, editIssue, PRIORITY_LABELS, isPriority,
-  listLabels, createLabel, addLabel, removeLabel } from "./data.js";
+import { repoOf, fetchIssues, grouped, VIEWS, ago, setPriority, editIssue, isPriority, classify, areaOf, typeOf,
+  priorityLabel, priorityLevels, listLabels, createLabel, addLabel, removeLabel } from "./data.js";
 
 const EVERY = 5 * 60 * 1000;
 const SETTLE = 5 * 1000;       // after branches move, GitHub takes a moment to close the issues a push names
@@ -218,7 +219,7 @@ export default class Issues extends View {
   }
 
   toggle(group, cx) {
-    const k = `${this.view}:${group}`;
+    const k = `${this.shownView ?? this.view}:${group}`;
     if (this.collapsed.has(k)) this.collapsed.delete(k); else this.collapsed.add(k);
     store("collapsed", JSON.stringify([...this.collapsed]));
     cx.notify();
@@ -226,6 +227,7 @@ export default class Issues extends View {
 
   expand(number, cx) {
     if (this.expanded.has(number)) this.expanded.delete(number); else this.expanded.add(number);
+    if (this.expanded.has(number)) this.loadLabels(cx);   // which priority labels the repository has
     cx.notify();
   }
 
@@ -235,10 +237,15 @@ export default class Issues extends View {
     this.refresh(cx);
   }
 
-  // Change one kept issue in place, so a write shows before GitHub is read again.
+  // Change one kept issue in place, so a write shows before GitHub is read again; what its
+  // labels say (priority, type, area) is read again from them.
   patch(repo, number, change) {
     if (repo !== this.repo) return;
-    this.issues = this.issues.map(i => i.number === number ? { ...i, ...change(i), updated: Date.now() } : i);
+    this.issues = this.issues.map(i => {
+      if (i.number !== number) return i;
+      const next = { ...i, ...change(i) };
+      return { ...next, ...classify(next.names, next.issueType ?? null), updated: Date.now() };
+    });
     this.keep(repo, this.issues, this.fetched);
   }
 
@@ -262,11 +269,11 @@ export default class Issues extends View {
 
   setPriority(i, priority, cx) {
     if (priority === i.priority) return;
-    this.write(i.number, "priority", cx, (repo, root, on) => setPriority(repo, i.number, priority, root, on), repo =>
+    this.write(i.number, "priority", cx, (repo, root, on) => setPriority(repo, i.number, priority, root, on), (repo, label) =>
       this.patch(repo, i.number, x => {
         const labels = x.labels.filter(l => !isPriority(l.name));
-        if (priority !== null) labels.unshift({ name: PRIORITY_LABELS[priority].name, color: `#${PRIORITY_LABELS[priority].color}` });
-        return { labels, names: labels.map(l => l.name), priority };
+        if (label) labels.unshift(label);
+        return { labels, names: labels.map(l => l.name) };
       }));
   }
 
@@ -386,16 +393,17 @@ export default class Issues extends View {
 
   // Scroll to an issue in this view and light it for a moment; one not in the list opens on GitHub.
   jump(number, cx) {
-    const groups = grouped(this.view, this.issues);
+    const view = this.shownView ?? this.view;
+    const groups = grouped(view, this.issues);
     const group = groups.find(g => g.issues.some(i => i.number === number));
     if (!group) return this.open(`https://github.com/${this.repo}/issues/${number}`);
-    const k = `${this.view}:${group.id}`;
+    const k = `${view}:${group.id}`;
     if (this.collapsed.has(k)) { this.collapsed.delete(k); store("collapsed", JSON.stringify([...this.collapsed])); }
     let index = 0;
     for (const g of groups) {
       index++;
       if (g === group) { index += g.issues.findIndex(i => i.number === number); break; }
-      if (!this.collapsed.has(`${this.view}:${g.id}`)) index += g.issues.length;
+      if (!this.collapsed.has(`${view}:${g.id}`)) index += g.issues.length;
     }
     this.flash = number;
     this.scroll.scroll_to_item(index);
@@ -426,12 +434,19 @@ export default class Issues extends View {
     if (i.parent) chips.push(this.chip(`up-${i.number}`, `parent #${i.parent.number}`, t.muted, t,
       { tip: i.parent.title, click: cx => this.jump(i.parent.number, cx) }));
     if (i.sub) chips.push(this.chip(`sub-${i.number}`, `sub ${i.sub.completed}/${i.sub.total}`, i.sub.completed === i.sub.total ? t.done : t.muted, t, { tip: "Sub-issues done/total" }));
+    // Labels, priority ones left out (the card shows P0-P3), and the ones the list is grouped by.
+    // Area and type labels show without their prefix. A GitHub issue type shows as a plain chip.
+    const view = this.shownView ?? this.view;
+    if (i.issueType && view !== "type") chips.push(div().h(18).px(5).flex().items_center().rounded(4).border_1().border_color(t.border)
+      .text_size(10.5).text_color(t.muted).child(i.issueType));
     for (const l of i.labels) {
-      if (l.name.startsWith("priority:")) continue;
-      if (this.view === "area" && l.name.startsWith("area:")) continue;
+      if (isPriority(l.name)) continue;
+      const area = areaOf(l.name), type = typeOf(l.name);
+      if (view === "area" && area) continue;
+      if (view === "type" && type && !i.issueType) continue;
       chips.push(h_flex().gap(4).h(18).items_center().text_size(10.5).text_color(t.muted)
         .child(div().size(8).rounded_full().bg(l.color).border_1().border_color(t.input))
-        .child(l.name.startsWith("area:") ? l.name.slice(5) : l.name));
+        .child(area ?? type ?? l.name));
     }
     const meta = [ago(i.updated), i.comments ? `${i.comments} comment${i.comments === 1 ? "" : "s"}` : null, i.assignees.length ? i.assignees.join(", ") : null].filter(Boolean).join(" · ");
     const open = this.expanded.has(i.number);
@@ -458,11 +473,15 @@ export default class Issues extends View {
     const saving = this.saving.get(i.number), failed = this.failed.get(i.number);
     const editing = this.editing?.number === i.number ? this.editing : null;
     const PRIORITY = this.priorityColors(t);
-    const choices = [0, 1, 2, 3, null].map(p => {
+    // The levels the repository has labels for (all four, made as `priority:P<n>`, when it has none).
+    const known = this.repoLabels.get(this.repo), labels = Array.isArray(known) ? known : [];
+    const levels = Array.isArray(known) ? priorityLevels(known) : [0, 1, 2, 3];
+    if (i.priority !== null && !levels.includes(i.priority)) levels.push(i.priority);
+    const choices = [...levels.sort(), null].map(p => {
       const on = p === i.priority, color = p === null ? t.muted : PRIORITY[p];
       return this.chip(`set-${i.number}-${p ?? "none"}`, p === null ? "None" : `P${p}`, on ? color : t.muted, t, {
         strong: on,
-        tip: p === null ? "Remove the priority" : `Set priority to P${p} (label priority:P${p})`,
+        tip: p === null ? "Remove the priority" : `Set priority to P${p} (label ${priorityLabel(p, labels)?.name ?? `priority:P${p}`})`,
         click: saving || on ? null : cx => this.setPriority(i, p, cx),
       });
     });
@@ -549,15 +568,18 @@ export default class Issues extends View {
       cx.spawn(async cx => { await cx.sleep(0); this.queued = null; this.refresh(cx); });
     }
     const t = theme(), bare = props()?.bare === true;
-    const issues = this.issues, groups = grouped(this.view, issues);
+    const issues = this.issues;
+    // The Area tab only for a repository whose open issues have areas; its view falls back to Priority.
+    const views = VIEWS.filter(v => v.id !== "area" || issues.some(i => i.areas.length));
+    const view = this.shownView = views.some(v => v.id === this.view) ? this.view : "priority";
+    const groups = grouped(view, issues);
     const blocked = issues.filter(i => i.blockedBy.length).length;
-    const deciding = issues.filter(i => i.names.includes("needs-decision")).length;
     const unranked = issues.filter(i => i.priority === null).length;
-    const summary = [`${issues.length} open`, blocked && `${blocked} blocked`, deciding && `${deciding} needs decision`, unranked && `${unranked} no priority`].filter(Boolean).join(" · ");
+    const summary = [`${issues.length} open`, blocked && `${blocked} blocked`, unranked && `${unranked} no priority`].filter(Boolean).join(" · ");
 
     const items = [];
     for (const g of groups) {
-      const closed = this.collapsed.has(`${this.view}:${g.id}`);
+      const closed = this.collapsed.has(`${view}:${g.id}`);
       items.push(h_flex().id(`group-${g.id}`).flex_none().h(26).mt(items.length ? 6 : 0).px(6).gap(6).items_center().rounded(6).cursor_pointer()
         .hover(s => s.bg(t.hover)).on_click((_e, cx) => this.toggle(g.id, cx))
         .child(svg(`mods/workspace-chrome/chevron-${closed ? "right" : "down"}.svg`).size(12).text_color(t.dim))
@@ -580,10 +602,10 @@ export default class Issues extends View {
           .tooltip(this.fetched ? `Refresh (last: ${ago(this.fetched)})` : "Refresh")
           .on_click((_e, cx) => this.refresh(cx, true))
           .child(this.loading ? svg("mods/workspace-chrome/spinner.svg").size(13).spin(900) : div().text_size(14).child("↻"))))
-      // The four ways to group.
-      .child(h_flex().flex_none().px(10).pb(6).gap(4).children(VIEWS.map(v =>
+      // The ways to group.
+      .child(h_flex().flex_none().px(10).pb(6).gap(4).children(views.map(v =>
         div().id(`view-${v.id}`).flex_1().h(24).flex().items_center().justify_center().rounded(6).text_size(11.5).cursor_pointer()
-          .bg(this.view === v.id ? t.selected : t.raised).text_color(this.view === v.id ? t.foreground : t.muted)
+          .bg(view === v.id ? t.selected : t.raised).text_color(view === v.id ? t.foreground : t.muted)
           .hover(s => s.bg(t.hover)).on_click((_e, cx) => this.setView(v.id, cx)).child(v.label))))
       .when(issues.length > 0, el => el.child(div().flex_none().px(14).pb(6).text_size(11).text_color(t.dim).child(summary)))
       .when(Boolean(this.error), el => el.child(div().flex_none().mx(10).mb(6).p(8).rounded(6).bg(t.ansi1 + "18").text_size(11).text_color(t.ansi1).whitespace_normal().child(this.error)))

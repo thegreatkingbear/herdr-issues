@@ -1,4 +1,4 @@
-// Grouping and ordering of data.js, without Herdr: `node tests/grouping.test.mjs`.
+// What labels say, and the grouping and ordering of data.js, without Herdr: `node tests/grouping.test.mjs`.
 // data.js imports `exec` from "herdr", which only exists inside the app, so the test loads a
 // copy with that import removed.
 import { readFileSync, writeFileSync, mkdtempSync } from "fs";
@@ -11,29 +11,58 @@ const here = dirname(fileURLToPath(import.meta.url));
 const source = readFileSync(join(here, "../mod/data.js"), "utf8").replace(/^import \{ exec \} from "herdr";$/m, "const exec = null;");
 const copy = join(mkdtempSync(join(tmpdir(), "herdr-issues-")), "data.mjs");
 writeFileSync(copy, source);
-const { grouped, sorted } = await import(copy);
+const { grouped, sorted, classify, priorityOf, typeOf, areaOf, priorityLabel, priorityLevels } = await import(copy);
 
-const issue = (number, names, extra = {}) => {
-  const p = names.map(x => /^priority:P([0-3])$/.exec(x)).find(Boolean);
-  return {
-    number, title: `t${number}`, updated: number, labels: names.map(name => ({ name, color: "#000000" })), names,
-    priority: p ? Number(p[1]) : null, areas: names.filter(x => x.startsWith("area:")),
-    types: names.filter(x => ["bug", "feature", "idea"].includes(x)), blockedBy: [], blocking: [], ...extra,
-  };
+// Priority labels in the spellings repositories use, mapped to 0 (most urgent) to 3.
+const priorities = {
+  "priority:P1": 1, "P1": 1, "p0": 0, "P1: High": 1, "priority-2": 2, "priority: high": 1, "prio:low": 3,
+  "priority/critical-urgent": 0, "priority/important-soon": 1, "priority/important-longterm": 2, "priority/backlog": 3,
+  "high priority": 1, "Low-Priority": 3, "P4": 3,
+  "p2p": null, "priority": null, "phase 1": null, "bug": null, "urgent": null,
 };
+for (const [name, level] of Object.entries(priorities)) assert.equal(priorityOf(name), level, name);
+
+assert.equal(typeOf("type:Bug"), "Bug");
+assert.equal(typeOf("kind/feature"), "feature");
+assert.equal(typeOf("enhancement"), "enhancement");
+assert.equal(typeOf("balance"), null);         // a repository's own word stays a plain label
+assert.equal(areaOf("area:ui"), "ui");
+assert.equal(areaOf("component/api"), "api");
+assert.equal(areaOf("scope: docs"), "docs");
+assert.equal(areaOf("areas"), null);
+
+// The most urgent of several priority labels wins; a GitHub issue type wins over type labels.
+assert.deepEqual(classify(["P2", "priority: high", "area:ui", "component:ui", "bug"]), { priority: 1, areas: ["ui"], types: ["bug"] });
+assert.deepEqual(classify(["bug"], "Task"), { priority: null, areas: [], types: ["Task"] });
+
+// Setting a priority uses the repository's own label; a repository with none gets all four levels.
+const label = name => ({ name, color: "#000000" });
+assert.equal(priorityLabel(1, [label("bug"), label("high priority")]).name, "high priority");
+assert.equal(priorityLabel(3, [label("P4"), label("P3")]).name, "P3");
+assert.equal(priorityLabel(0, [label("high priority")]), null);
+assert.deepEqual(priorityLevels([label("high priority"), label("low priority"), label("bug")]), [1, 3]);
+assert.deepEqual(priorityLevels([label("bug")]), [0, 1, 2, 3]);
+
+const issue = (number, names, extra = {}) => ({
+  number, title: `t${number}`, updated: number, labels: names.map(label), names,
+  ...classify(names, extra.issueType ?? null), blockedBy: [], blocking: [], sub: null, ...extra,
+});
 const issues = [
   issue(1, ["bug", "priority:P1", "area:ui"]),
-  issue(2, ["feature", "area:ui", "area:raids"], { blockedBy: [{ number: 1 }] }),
-  issue(3, ["idea", "needs-decision"]),
-  issue(4, ["feature", "priority:P1", "release"], { blocking: [{ number: 2 }] }),
+  issue(2, ["type:feature", "area:ui", "component:raids"], { blockedBy: [{ number: 1 }] }),
+  issue(3, ["enhancement", "needs-decision"], { sub: { total: 2, completed: 1 } }),
+  issue(4, ["P1", "release"], { issueType: "Feature", blocking: [{ number: 2 }] }),
+  issue(5, ["documentation", "low priority"], { sub: { total: 1, completed: 1 } }),
 ];
 const shape = view => grouped(view, issues).map(g => [g.title, g.issues.map(i => i.number)]);
 
 // Within P1, release work that blocks others beats a bug; unranked issues come last, newest first.
-assert.deepEqual(shape("priority"), [["P1 · High", [4, 1]], ["No priority", [3, 2]]]);
-assert.deepEqual(shape("flow"), [["Ready to start", [4, 1]], ["Needs decision", [3]], ["Waiting on other issues", [2]]]);
-// An issue with two areas shows in both; the area prefix is dropped from the title.
-assert.deepEqual(shape("area"), [["raids", [2]], ["ui", [1, 2]], ["No area", [4, 3]]]);
-assert.deepEqual(shape("type"), [["bug", [1]], ["feature", [4, 2]], ["idea", [3]]]);
-assert.deepEqual(sorted(issues).map(i => i.number), [4, 1, 3, 2]);
+assert.deepEqual(shape("priority"), [["P1 · High", [4, 1]], ["P3 · Low", [5]], ["No priority", [3, 2]]]);
+// Flow uses only GitHub's relations: an open sub-issue holds its parent; `needs-decision` means nothing.
+assert.deepEqual(shape("flow"), [["Ready to start", [4, 1, 5]], ["Waiting on sub-issues", [3]], ["Waiting on other issues", [2]]]);
+// An issue with two areas shows in both; the prefix is dropped from the title.
+assert.deepEqual(shape("area"), [["raids", [2]], ["ui", [1, 2]], ["No area", [4, 5, 3]]]);
+// Types in the usual order; the issue type "Feature" and the label `type:feature` are one group, titled as first seen.
+assert.deepEqual(shape("type"), [["bug", [1]], ["feature", [4, 2]], ["enhancement", [3]], ["documentation", [5]]]);
+assert.deepEqual(sorted(issues).map(i => i.number), [4, 1, 5, 3, 2]);
 console.log("PASS grouping");
