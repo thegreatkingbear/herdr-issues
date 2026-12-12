@@ -30,10 +30,10 @@ const issues = [
 const shape = view => grouped(view, issues).map(g => [g.title, g.issues.map(i => i.number)]);
 
 // Within P1, release work that blocks others beats a bug; unranked issues come last, newest first.
-assert.deepEqual(shape("priority"), [["P1 · 높음", [4, 1]], ["중요도 미지정", [3, 2]]]);
-assert.deepEqual(shape("flow"), [["바로 시작 가능", [4, 1]], ["결정 대기", [3]], ["다른 이슈 대기", [2]]]);
+assert.deepEqual(shape("priority"), [["P1 · High", [4, 1]], ["No priority", [3, 2]]]);
+assert.deepEqual(shape("flow"), [["Ready to start", [4, 1]], ["Needs decision", [3]], ["Waiting on other issues", [2]]]);
 // An issue with two areas shows in both; the area prefix is dropped from the title.
-assert.deepEqual(shape("area"), [["raids", [2]], ["ui", [1, 2]], ["분야 없음", [4, 3]]]);
+assert.deepEqual(shape("area"), [["raids", [2]], ["ui", [1, 2]], ["No area", [4, 3]]]);
 assert.deepEqual(shape("type"), [["bug", [1]], ["feature", [4, 2]], ["idea", [3]]]);
 assert.deepEqual(sorted(issues).map(i => i.number), [4, 1, 3, 2]);
 console.log("PASS grouping");

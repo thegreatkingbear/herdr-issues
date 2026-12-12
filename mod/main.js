@@ -1,20 +1,37 @@
 // The Issues panel: the open GitHub issues of the repository the focused pane is in, grouped
-// four ways (priority, flow, area, type), with what blocks what. A click on an issue opens it
-// in the browser; a click on a `#N` it waits on jumps to that issue in the list.
+// four ways (priority, flow, area, type), with what blocks what. A click on an issue unfolds
+// its body under it, where its priority and labels can be set and its title and body edited
+// (and a button opens it on GitHub); a click on a `#N` it waits on jumps to that issue in the list.
 //
 //   refresh()   finds the repository (git, then `gh repo view`) and reads its issues (data.js)
-//   due()       on a timer: reads again when the folder changed, or every few minutes while shown
+//   due()       on a timer: reads again when the folder changed, every few minutes while shown,
+//               and soon after a commit, merge, pull or push moves the repository's branches
 //   render()    the header, the view switch, a one-line summary and the grouped list
 //
+// Switching projects is instant for a folder seen before: which repository a folder belongs to
+// is remembered (↻ looks it up again), and the last few repositories' issues are kept and shown
+// at once while GitHub is read again in the background.
+//
 // Priority comes from `priority:P0`..`priority:P3` labels, dependencies from GitHub's own
-// "blocked by" relations and sub-issues. Nothing here writes to GitHub.
+// "blocked by" relations and sub-issues. The panel writes to GitHub only when asked to in an
+// unfolded card: its labels (priority among them), and its title and body (data.js).
 
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, Scrollbar, ScrollHandle } from "gpui-base";
+import { v_flex, h_flex, Scrollbar, ScrollHandle, TextView, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { spaces, panes, focused, exec, theme, props, window, layout, nextCommand, checking } from "herdr";
-import { repoOf, fetchIssues, grouped, VIEWS, ago } from "./data.js";
+import { repoOf, fetchIssues, grouped, VIEWS, ago, setPriority, editIssue, PRIORITY_LABELS, isPriority,
+  listLabels, createLabel, addLabel, removeLabel } from "./data.js";
 
 const EVERY = 5 * 60 * 1000;
+const SETTLE = 5 * 1000;       // after branches move, GitHub takes a moment to close the issues a push names
+const FRESH = 60 * 1000;       // a repository read this recently isn't read again on a switch
+const KEEP_REPOS = 6;          // repositories whose issues are kept between switches and restarts
+const KEEP_PLACES = 60;        // folders whose repository is remembered
+const KEEP_BYTES = 2 << 20;    // most `localStorage` the kept issues may take
+
+function load(name, fallback) {
+  try { return JSON.parse(localStorage.getItem(name) ?? "null") ?? fallback; } catch { return fallback; }
+}
 
 function location() {
   const space = spaces().find(s => s.active), f = focused();
@@ -39,6 +56,16 @@ export default class Issues extends View {
     try { this.collapsed = new Set(JSON.parse(localStorage.getItem("collapsed") ?? "[]")); } catch { this.collapsed = new Set(); }
     this.issues = []; this.repo = null; this.root = null; this.on = null; this.key = null;
     this.loading = false; this.error = null; this.fetched = 0; this.flash = null;
+    this.expanded = new Set();
+    // Writes to GitHub: an issue being saved (number → "priority" | "edit"), the last failure
+    // per issue, and the one issue whose title and body are being edited.
+    this.saving = new Map(); this.failed = new Map(); this.editing = null;
+    // The one card whose label picker is open ({ number, filter: InputState, text }), and each
+    // repository's labels once the picker has read them (repo → array, or "loading").
+    this.picking = null; this.repoLabels = new Map();
+    // Folder (`{cwd, on}`) → { root, repo }, and repo → { issues, fetched }, most recent last.
+    this.places = load("places", {});
+    this.cache = new Map(load("cache", []));
     this.scroll = ScrollHandle.new();
     if (checking()) return;
     this.refresh(cx);
@@ -58,7 +85,33 @@ export default class Issues extends View {
   due(cx) {
     const key = JSON.stringify(location());
     if (key !== this.key) return this.refresh(cx);
-    if (this.shown() && Date.now() - this.fetched > EVERY) this.refresh(cx);
+    if (!this.shown()) return;
+    if (Date.now() - this.fetched > EVERY) this.refresh(cx);
+    this.checkRefs(cx);
+  }
+
+  // A commit, merge, pull or push moves a branch: read GitHub again once it has settled, so an
+  // issue closed by it goes without waiting for the next read. Only `git` runs here, not `gh`;
+  // a move while the panel was hidden is seen when it shows again.
+  checkRefs(cx) {
+    const { root, on } = this, at = JSON.stringify({ root, on });
+    if (!root || this.refsChecking) return;
+    this.refsChecking = true;
+    cx.spawn(async cx => {
+      try {
+        const r = await exec("git", ["for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/remotes"], { cwd: root, on });
+        if (r.code !== 0) return;
+        const seen = this.refs;
+        this.refs = { at, list: r.stdout };
+        if (seen?.at !== at || seen.list === r.stdout) return;
+        await cx.sleep(SETTLE);
+        if (JSON.stringify({ root: this.root, on: this.on }) === at) this.reread(cx);
+      } catch {
+        // git couldn't run or the machine is away: the timed read still comes
+      } finally {
+        this.refsChecking = false;
+      }
+    });
   }
 
   refresh(cx, force = false) {
@@ -66,25 +119,36 @@ export default class Issues extends View {
     const moved = key !== this.key;
     if (this.loading && !moved && !force) return;
     this.key = key;
-    if (!cwd) { this.repo = null; this.issues = []; this.error = "열린 폴더가 없습니다"; cx.notify(); return; }
+    if (!cwd) { this.show(null, null, on); this.error = "No folder is open"; this.ticket = null; this.loading = false; cx.notify(); return; }
+    // A folder seen before: show its repository's kept issues now, and skip the lookups.
+    const place = force ? null : this.places[key];
+    if (moved) this.show(place?.repo ?? null, place?.root ?? null, on);
+    if (moved && place && Date.now() - this.fetched < FRESH) { this.ticket = null; this.loading = false; cx.notify(); return; }
     const ticket = this.ticket = {};
     this.loading = true; cx.notify();
     cx.spawn(async cx => {
       try {
-        // The repository of a folder rarely changes: ask `gh` again only when the git root does.
-        const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd, on });
-        const root = top.code === 0 ? top.stdout.trim() : null;
-        if (!root) { if (this.ticket === ticket) { this.repo = null; this.root = null; this.issues = []; this.error = "git 저장소가 아닙니다"; } return; }
-        if (root !== this.root || on !== this.on || !this.repo) {
-          const found = await repoOf(root, on);
+        let root = place?.root, repo = place?.repo;
+        if (!repo) {
+          const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd, on });
           if (this.ticket !== ticket) return;
-          if (!found.repo) { this.root = root; this.on = on; this.repo = null; this.issues = []; this.error = `GitHub 저장소를 찾지 못했습니다${found.error ? `: ${found.error}` : ""}`; return; }
-          if (found.repo !== this.repo) { this.issues = []; this.flash = null; }
-          this.root = root; this.on = on; this.repo = found.repo;
+          root = top.code === 0 ? top.stdout.trim() : null;
+          if (!root) { this.forget(key); this.show(null, null, on); this.error = "Not a git repository"; return; }
+          // Several folders share a git root: ask `gh` only for a root not seen yet (or on ↻).
+          repo = force ? null : Object.values(this.places).find(p => p.root === root && p.on === on)?.repo;
+          if (!repo) {
+            const found = await repoOf(root, on);
+            if (this.ticket !== ticket) return;
+            if (!found.repo) { this.forget(key); this.show(null, root, on); this.error = /no git remotes/i.test(found.error ?? "") ? "This git repository has no remote. Add one with `git remote add origin <url>`, then refresh." : `Couldn't find the GitHub repository${found.error ? `: ${found.error}` : ""}`; return; }
+            repo = found.repo;
+          }
+          this.remember(key, root, repo, on);
+          if (repo !== this.repo) this.show(repo, root, on);
         }
-        const issues = await fetchIssues(this.repo, this.root, this.on);
+        const issues = await fetchIssues(repo, root, on), fetched = Date.now();
+        this.keep(repo, issues, fetched);   // kept even if the panel has moved on meanwhile
         if (this.ticket !== ticket) return;
-        this.issues = issues; this.error = null; this.fetched = Date.now();
+        this.issues = issues; this.error = null; this.fetched = fetched;
       } catch (e) {
         if (this.ticket === ticket) { this.error = String(e?.message ?? e); this.fetched = Date.now(); }
       } finally {
@@ -92,6 +156,41 @@ export default class Issues extends View {
         cx.notify();
       }
     });
+  }
+
+  // Switch the panel to a repository, with its kept issues if there are any.
+  show(repo, root, on) {
+    if (repo !== this.repo) { this.flash = null; this.expanded.clear(); this.failed.clear(); this.stopEditing(); this.stopPicking(); }
+    const kept = repo ? this.cache.get(repo) : null;
+    this.repo = repo; this.root = root; this.on = on; this.error = null;
+    this.issues = kept?.issues ?? []; this.fetched = kept?.fetched ?? 0;
+  }
+
+  remember(key, root, repo, on) {
+    delete this.places[key];
+    this.places[key] = { root, repo, on };
+    const keys = Object.keys(this.places);
+    for (const k of keys.slice(0, Math.max(0, keys.length - KEEP_PLACES))) delete this.places[k];
+    localStorage.setItem("places", JSON.stringify(this.places));
+  }
+
+  forget(key) {
+    if (!(key in this.places)) return;
+    delete this.places[key];
+    localStorage.setItem("places", JSON.stringify(this.places));
+  }
+
+  // Keep a repository's issues for the next switch; the oldest go when there are too many.
+  keep(repo, issues, fetched) {
+    this.cache.delete(repo);
+    this.cache.set(repo, { issues, fetched });
+    while (this.cache.size > KEEP_REPOS) this.cache.delete(this.cache.keys().next().value);
+    let text = JSON.stringify([...this.cache]);
+    while (text.length > KEEP_BYTES && this.cache.size > 1) {
+      this.cache.delete(this.cache.keys().next().value);
+      text = JSON.stringify([...this.cache]);
+    }
+    localStorage.setItem("cache", text.length > KEEP_BYTES ? "[]" : text);
   }
 
   setView(view, cx) {
@@ -105,6 +204,162 @@ export default class Issues extends View {
     if (this.collapsed.has(k)) this.collapsed.delete(k); else this.collapsed.add(k);
     localStorage.setItem("collapsed", JSON.stringify([...this.collapsed]));
     cx.notify();
+  }
+
+  expand(number, cx) {
+    if (this.expanded.has(number)) this.expanded.delete(number); else this.expanded.add(number);
+    cx.notify();
+  }
+
+  // Read GitHub again now, even if a read is under way (it may have started before a write).
+  reread(cx) {
+    this.ticket = null; this.loading = false;
+    this.refresh(cx);
+  }
+
+  // Change one kept issue in place, so a write shows before GitHub is read again.
+  patch(repo, number, change) {
+    if (repo !== this.repo) return;
+    this.issues = this.issues.map(i => i.number === number ? { ...i, ...change(i), updated: Date.now() } : i);
+    this.keep(repo, this.issues, this.fetched);
+  }
+
+  write(number, kind, cx, work, done) {
+    if (this.saving.has(number)) return;
+    const repo = this.repo, root = this.root, on = this.on;
+    this.saving.set(number, kind); this.failed.delete(number); cx.notify();
+    cx.spawn(async cx => {
+      try {
+        const result = await work(repo, root, on, cx);
+        done(repo, result);
+        this.reread(cx);
+      } catch (e) {
+        if (repo === this.repo) this.failed.set(number, String(e?.message ?? e));
+      } finally {
+        this.saving.delete(number);
+        cx.notify();
+      }
+    });
+  }
+
+  setPriority(i, priority, cx) {
+    if (priority === i.priority) return;
+    this.write(i.number, "priority", cx, (repo, root, on) => setPriority(repo, i.number, priority, root, on), repo =>
+      this.patch(repo, i.number, x => {
+        const labels = x.labels.filter(l => !isPriority(l.name));
+        if (priority !== null) labels.unshift({ name: PRIORITY_LABELS[priority].name, color: `#${PRIORITY_LABELS[priority].color}` });
+        return { labels, names: labels.map(l => l.name), priority };
+      }));
+  }
+
+  // The label picker of a card: the repository's labels (read once per repository), filtered
+  // by what is typed; a click adds or removes one, Enter adds the first match or creates it.
+  startPicking(i, cx) {
+    this.stopPicking();
+    const filter = InputState.new({ placeholder: "Filter, or a new label name" });
+    const picking = this.picking = { number: i.number, filter, text: "", focused: false };
+    filter.on("change", (_e, cx) => { picking.text = filter.value(); cx.notify(); });
+    filter.on("focus", (_e, cx) => { picking.focused = true; cx.notify(); });
+    filter.on("blur", (_e, cx) => { picking.focused = false; cx.notify(); });
+    filter.on("submit", (_e, cx) => {
+      const issue = this.issues.find(x => x.number === picking.number);
+      const [first] = this.choices(picking);
+      if (!issue || !picking.text.trim()) return;
+      if (first?.exact) this.toggleLabel(issue, first.label, cx); else this.newLabel(issue, picking.text.trim(), cx);
+    });
+    this.loadLabels(cx);
+    cx.timer.after(40, () => filter.focus());
+    cx.notify();
+  }
+
+  stopPicking() {
+    if (!this.picking) return;
+    this.picking.filter.release();
+    this.picking = null;
+  }
+
+  loadLabels(cx, again = false) {
+    const repo = this.repo, root = this.root, on = this.on;
+    if (!repo || (!again && this.repoLabels.has(repo))) return;
+    this.repoLabels.set(repo, "loading");
+    cx.spawn(async cx => {
+      try { this.repoLabels.set(repo, await listLabels(repo, root, on)); }
+      catch (e) { this.repoLabels.delete(repo); if (this.picking) this.failed.set(this.picking.number, String(e?.message ?? e)); }
+      cx.notify();
+    });
+  }
+
+  // The labels to show in a picker, priority labels left out: matches of the typed text first.
+  choices(picking) {
+    const all = this.repoLabels.get(this.repo);
+    if (!Array.isArray(all)) return [];
+    const q = picking.text.trim().toLowerCase();
+    return all.filter(l => !isPriority(l.name) && (!q || l.name.toLowerCase().includes(q)))
+      .map(l => ({ label: l, exact: l.name.toLowerCase() === q }))
+      .sort((a, b) => b.exact - a.exact || (q ? a.label.name.toLowerCase().indexOf(q) - b.label.name.toLowerCase().indexOf(q) : 0));
+  }
+
+  toggleLabel(i, label, cx) {
+    const has = i.names.includes(label.name);
+    this.write(i.number, "labels", cx, (repo, root, on) => (has ? removeLabel : addLabel)(repo, i.number, label.name, root, on), repo =>
+      this.patch(repo, i.number, x => {
+        const labels = has ? x.labels.filter(l => l.name !== label.name) : [...x.labels, { name: label.name, color: label.color }];
+        return { labels, names: labels.map(l => l.name) };
+      }));
+  }
+
+  newLabel(i, name, cx) {
+    this.write(i.number, "labels", cx, async (repo, root, on, cx) => {
+      // The list may be stale: a label someone made meanwhile is just added (and the list read again).
+      let made;
+      try { made = await createLabel(repo, { name }, root, on); }
+      catch (e) { if (!/already_exists/i.test(String(e?.message ?? e))) throw e; made = { name, color: "#ededed" }; this.loadLabels(cx, true); }
+      const known = this.repoLabels.get(repo);
+      if (Array.isArray(known) && !known.some(l => l.name.toLowerCase() === name.toLowerCase())) known.push(made);
+      await addLabel(repo, i.number, name, root, on);
+      return made;
+    }, (repo, made) => {
+      this.patch(repo, i.number, x => {
+        const labels = [...x.labels, { name, color: made.color }];
+        return { labels, names: labels.map(l => l.name) };
+      });
+      if (this.picking?.number === i.number) { this.picking.filter.set_value(""); this.picking.text = ""; }
+    });
+  }
+
+  startEditing(i, cx) {
+    this.stopEditing();
+    const title = InputState.new({ value: i.title, placeholder: "Title" });
+    const body = TextareaState.new({ value: i.body, placeholder: "Description (Markdown)" });
+    body.set_auto_grow(6, 24);
+    for (const [state, name] of [[title, "title"], [body, "body"]]) {
+      state.on("focus", (_e, cx) => { if (this.editing) { this.editing.focused = name; cx.notify(); } });
+      state.on("blur", (_e, cx) => { if (this.editing?.focused === name) { this.editing.focused = null; cx.notify(); } });
+    }
+    title.on("submit", (_e, cx) => this.save(cx));
+    body.on("submit", (e, cx) => { if (e?.secondary) this.save(cx); });
+    this.editing = { number: i.number, title, body, base: { title: i.title, body: i.body }, focused: null };
+    this.failed.delete(i.number);
+    cx.timer.after(40, () => body.focus());
+    cx.notify();
+  }
+
+  stopEditing() {
+    if (!this.editing) return;
+    this.editing.title.release(); this.editing.body.release();
+    this.editing = null;
+  }
+
+  save(cx) {
+    const e = this.editing;
+    if (!e || this.saving.has(e.number)) return;
+    const title = e.title.value().trim(), body = e.body.value();
+    if (!title) { this.failed.set(e.number, "The title can't be empty."); cx.notify(); return; }
+    if (title === e.base.title && body.trim() === e.base.body) { this.stopEditing(); cx.notify(); return; }
+    this.write(e.number, "edit", cx, (repo, root, on) => editIssue(repo, e.number, { title, body }, e.base, root, on), repo => {
+      this.patch(repo, e.number, () => ({ title, body: body.trim() }));
+      if (this.editing === e) this.stopEditing();
+    });
   }
 
   open(url) {
@@ -139,16 +394,20 @@ export default class Issues extends View {
       .child(text);
   }
 
+  priorityColors(t) {
+    return [t.ansi1, t.ansi3, t.ansi4, t.dim];
+  }
+
   row(i, t) {
-    const PRIORITY = [t.ansi1, t.ansi3, t.ansi4, t.dim];
+    const PRIORITY = this.priorityColors(t);
     const chips = [];
-    for (const d of i.blockedBy) chips.push(this.chip(`by-${i.number}-${d.number}`, `대기 #${d.number}`, t.blocked, t,
-      { strong: true, tip: `#${d.number} ${d.title} 이(가) 끝나야 시작할 수 있음`, click: cx => this.jump(d.number, cx) }));
+    for (const d of i.blockedBy) chips.push(this.chip(`by-${i.number}-${d.number}`, `waits #${d.number}`, t.blocked, t,
+      { strong: true, tip: `Can start once #${d.number} ${d.title} is done`, click: cx => this.jump(d.number, cx) }));
     for (const d of i.blocking) chips.push(this.chip(`blk-${i.number}-${d.number}`, `→ #${d.number}`, t.accent, t,
-      { tip: `#${d.number} ${d.title} 을(를) 막고 있음`, click: cx => this.jump(d.number, cx) }));
-    if (i.parent) chips.push(this.chip(`up-${i.number}`, `상위 #${i.parent.number}`, t.muted, t,
+      { tip: `Blocks #${d.number} ${d.title}`, click: cx => this.jump(d.number, cx) }));
+    if (i.parent) chips.push(this.chip(`up-${i.number}`, `parent #${i.parent.number}`, t.muted, t,
       { tip: i.parent.title, click: cx => this.jump(i.parent.number, cx) }));
-    if (i.sub) chips.push(this.chip(`sub-${i.number}`, `하위 ${i.sub.completed}/${i.sub.total}`, i.sub.completed === i.sub.total ? t.done : t.muted, t, { tip: "하위 이슈 완료/전체" }));
+    if (i.sub) chips.push(this.chip(`sub-${i.number}`, `sub ${i.sub.completed}/${i.sub.total}`, i.sub.completed === i.sub.total ? t.done : t.muted, t, { tip: "Sub-issues done/total" }));
     for (const l of i.labels) {
       if (l.name.startsWith("priority:")) continue;
       if (this.view === "area" && l.name.startsWith("area:")) continue;
@@ -156,28 +415,127 @@ export default class Issues extends View {
         .child(div().size(8).rounded_full().bg(l.color).border_1().border_color(t.input))
         .child(l.name.startsWith("area:") ? l.name.slice(5) : l.name));
     }
-    const meta = [ago(i.updated), i.comments ? `댓글 ${i.comments}` : null, i.assignees.length ? i.assignees.join(", ") : null].filter(Boolean).join(" · ");
+    const meta = [ago(i.updated), i.comments ? `${i.comments} comment${i.comments === 1 ? "" : "s"}` : null, i.assignees.length ? i.assignees.join(", ") : null].filter(Boolean).join(" · ");
+    const open = this.expanded.has(i.number);
     return v_flex().id(`issue-${i.number}`).flex_none().px(8).py(6).gap(4).rounded(7).cursor_pointer()
+      .when(open, el => el.bg(t.raised))
       .when(this.flash === i.number, el => el.bg(t.selected))
-      .hover(s => s.bg(t.hover))
-      .on_click(() => this.open(i.url))
+      .when(!open, el => el.hover(s => s.bg(t.hover)))
+      .on_click((_e, cx) => this.expand(i.number, cx))
       .child(h_flex().gap(6).items_start()
+        .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).flex_none().mt(3).size(10).text_color(t.dim))
         .when(i.priority !== null, el => el.child(div().flex_none().mt(1).px(4).rounded(4).text_size(10).font_semibold()
           .text_color(PRIORITY[i.priority]).bg(PRIORITY[i.priority] + "26").child(`P${i.priority}`)))
         .child(div().flex_none().text_color(t.dim).text_size(11.5).mt(1).child(`#${i.number}`))
         .child(div().flex_1().min_w(0).whitespace_normal().text_color(i.blockedBy.length ? t.muted : t.foreground).child(i.title)))
       .when(chips.length > 0, el => el.child(h_flex().flex_wrap().gap(4).children(chips)))
-      .child(div().text_size(10.5).text_color(t.dim).child(meta));
+      .child(div().text_size(10.5).text_color(t.dim).child(meta))
+      .when(open, el => el.child(this.body(i, t)));
+  }
+
+  // The unfolded part of a card: its priority (click one to set it), the issue's body as
+  // Markdown or the fields that edit it, and a way to open it on GitHub.
+  // Clicks in here don't fold the card, so the text can be selected and its links followed.
+  body(i, t) {
+    const saving = this.saving.get(i.number), failed = this.failed.get(i.number);
+    const editing = this.editing?.number === i.number ? this.editing : null;
+    const PRIORITY = this.priorityColors(t);
+    const choices = [0, 1, 2, 3, null].map(p => {
+      const on = p === i.priority, color = p === null ? t.muted : PRIORITY[p];
+      return this.chip(`set-${i.number}-${p ?? "none"}`, p === null ? "None" : `P${p}`, on ? color : t.muted, t, {
+        strong: on,
+        tip: p === null ? "Remove the priority" : `Set priority to P${p} (label priority:P${p})`,
+        click: saving || on ? null : cx => this.setPriority(i, p, cx),
+      });
+    });
+    const field = (name, el) => div().id(`field-${name}-${i.number}`).w_full().px(8).py(5).rounded(6).border_1()
+      .border_color(editing.focused === name ? t.accent : t.input).bg(t.background).cursor_text()
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .child(el.w_full().text_size(12).text_color(t.foreground));
+    return v_flex().id(`body-${i.number}`).mt(2).pt(8).gap(8).border_t(1).border_color(t.border).cursor_default()
+      .on_click((_e, cx) => cx.stop_propagation())
+      .child(h_flex().gap(4).items_center().flex_wrap()
+        .child(div().text_size(10.5).text_color(t.dim).mr(2).child("Priority"))
+        .children(choices)
+        .when(saving === "priority", el => el.child(svg("mods/workspace-chrome/spinner.svg").ml(2).size(11).text_color(t.dim).spin(900))))
+      .child(this.labelRow(i, t, saving))
+      .child(editing
+        ? v_flex().gap(6)
+            .child(field("title", Input.new(editing.title)))
+            .child(field("body", Textarea.new(editing.body))
+              .on_key_down((e, cx) => { if (e.key === "enter" && e.modifiers?.platform) { this.save(cx); cx.stop_propagation(); } }))
+        : i.body
+          ? div().text_size(12).whitespace_normal().child(TextView.markdown(`md-${i.number}`, i.body).selectable(true)
+              .on_link_click(url => this.open(url)))
+          : div().text_size(11.5).text_color(t.dim).child("No description."))
+      .when(Boolean(failed), el => el.child(div().p(6).rounded(6).bg(t.ansi1 + "18").text_size(11).text_color(t.ansi1).whitespace_normal().child(failed)))
+      .child(editing
+        ? h_flex().gap(6).items_center()
+            .child(this.chip(`save-${i.number}`, saving === "edit" ? "Saving…" : "Save", t.accent, t,
+              { strong: true, tip: "Save the title and body to GitHub (⌘↩)", click: saving ? null : cx => this.save(cx) }))
+            .child(this.chip(`cancel-${i.number}`, "Cancel", t.muted, t,
+              { tip: "Drop the changes", click: saving ? null : cx => { this.stopEditing(); this.failed.delete(i.number); cx.notify(); } }))
+        : h_flex().gap(6)
+            .child(this.chip(`edit-${i.number}`, "Edit", t.muted, t, { tip: "Edit the title and body", click: cx => this.startEditing(i, cx) }))
+            .child(this.chip(`gh-${i.number}`, "Open on GitHub ↗", t.accent, t, { strong: true, click: () => this.open(i.url) })));
+  }
+
+  // Labels: a button that opens the picker; the issue's labels already show on the card above.
+  labelRow(i, t, saving) {
+    const picking = this.picking?.number === i.number ? this.picking : null;
+    const row = h_flex().gap(4).items_center()
+      .child(div().text_size(10.5).text_color(t.dim).mr(2).child("Labels"))
+      .child(this.chip(`labels-${i.number}`, picking ? "Done" : "Edit labels", picking ? t.accent : t.muted, t, {
+        strong: Boolean(picking), tip: picking ? "Close the label list" : "Add or remove labels",
+        click: cx => { if (picking) this.stopPicking(); else this.startPicking(i, cx); cx.notify(); },
+      }))
+      .when(saving === "labels", el => el.child(svg("mods/workspace-chrome/spinner.svg").ml(2).size(11).text_color(t.dim).spin(900)));
+    if (!picking) return row;
+    const known = this.repoLabels.get(this.repo);
+    const typed = picking.text.trim();
+    const choices = this.choices(picking);
+    const chips = choices.map(({ label: l }) => {
+      const on = i.names.includes(l.name);
+      return h_flex().id(`pick-${i.number}-${l.name}`).gap(4).h(20).px(6).items_center().rounded(5).text_size(10.5)
+        .text_color(on ? t.foreground : t.muted).bg(on ? l.color + "33" : t.background)
+        .border_1().border_color(on ? l.color : t.border)
+        .when(Boolean(l.description), el => el.tooltip(l.description))
+        .when(!saving, el => el.cursor_pointer().hover(s => s.bg(t.hover)).on_click((_e, cx) => { cx.stop_propagation(); this.toggleLabel(i, l, cx); }))
+        .child(div().size(8).rounded_full().bg(l.color).border_1().border_color(t.input))
+        .child(l.name)
+        .when(on, el => el.child(div().text_color(t.dim).child("✓")));
+    });
+    if (typed && Array.isArray(known) && !choices.some(c => c.exact)) {
+      chips.push(this.chip(`new-${i.number}`, `+ Create "${typed}"`, t.accent, t,
+        { strong: true, tip: "Create this label in the repository and add it", click: saving ? null : cx => this.newLabel(i, typed, cx) }));
+    }
+    return v_flex().gap(6)
+      .child(row)
+      .child(div().id(`filter-${i.number}`).w_full().h(26).px(8).flex().items_center().rounded(6).border_1()
+        .border_color(picking.focused ? t.accent : t.input).bg(t.background).cursor_text()
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .child(Input.new(picking.filter).w_full().text_size(12).text_color(t.foreground)))
+      .child(known === "loading" || known === undefined
+        ? div().text_size(11).text_color(t.dim).child("Reading labels…")
+        : chips.length ? h_flex().flex_wrap().gap(4).children(chips)
+        : div().text_size(11).text_color(t.dim).child("No labels"));
   }
 
   render(cx) {
-    if (!checking() && JSON.stringify(location()) !== this.key) this.refresh(cx);
+    // A new folder: read it after this render. `cx.notify()` throws during render, and a task's
+    // body runs at once up to its first await, so it waits a tick first (calling refresh here
+    // directly left the panel stuck on "Loading issues…" until ↻).
+    const here = JSON.stringify(location());
+    if (!checking() && here !== this.key && here !== this.queued) {
+      this.queued = here;
+      cx.spawn(async cx => { await cx.sleep(0); this.queued = null; this.refresh(cx); });
+    }
     const t = theme(), bare = props()?.bare === true;
     const issues = this.issues, groups = grouped(this.view, issues);
     const blocked = issues.filter(i => i.blockedBy.length).length;
     const deciding = issues.filter(i => i.names.includes("needs-decision")).length;
     const unranked = issues.filter(i => i.priority === null).length;
-    const summary = [`열림 ${issues.length}`, blocked && `막힘 ${blocked}`, deciding && `결정 대기 ${deciding}`, unranked && `중요도 미지정 ${unranked}`].filter(Boolean).join(" · ");
+    const summary = [`${issues.length} open`, blocked && `${blocked} blocked`, deciding && `${deciding} needs decision`, unranked && `${unranked} no priority`].filter(Boolean).join(" · ");
 
     const items = [];
     for (const g of groups) {
@@ -190,7 +548,7 @@ export default class Issues extends View {
       if (!closed) for (const i of g.issues) items.push(this.row(i, t));
     }
 
-    const empty = this.error ? null : this.loading && !issues.length ? "이슈를 읽는 중…" : !issues.length && this.repo ? "열린 이슈가 없습니다" : null;
+    const empty = this.error ? null : this.loading && !issues.length ? "Loading issues…" : !issues.length && this.repo ? "No open issues" : null;
 
     return v_flex().id("issues").size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(12.5)
       .when(!bare, el => el.rounded(10).bg(t.background).border_1().border_color(t.border))
@@ -201,7 +559,7 @@ export default class Issues extends View {
         .when(!this.repo, el => el.child(div().flex_1()))
         .child(div().id("issues-refresh").size(24).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer()
           .text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
-          .tooltip(this.fetched ? `새로고침 (마지막: ${ago(this.fetched)})` : "새로고침")
+          .tooltip(this.fetched ? `Refresh (last: ${ago(this.fetched)})` : "Refresh")
           .on_click((_e, cx) => this.refresh(cx, true))
           .child(this.loading ? svg("mods/workspace-chrome/spinner.svg").size(13).spin(900) : div().text_size(14).child("↻"))))
       // The four ways to group.
