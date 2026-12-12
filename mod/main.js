@@ -27,10 +27,28 @@ const SETTLE = 5 * 1000;       // after branches move, GitHub takes a moment to 
 const FRESH = 60 * 1000;       // a repository read this recently isn't read again on a switch
 const KEEP_REPOS = 6;          // repositories whose issues are kept between switches and restarts
 const KEEP_PLACES = 60;        // folders whose repository is remembered
-const KEEP_BYTES = 2 << 20;    // most `localStorage` the kept issues may take
+const KEEP_BYTES = 900 << 10;  // most UTF-8 bytes the kept issues may take (the store refuses a value over 1 MiB)
 
 function load(name, fallback) {
   try { return JSON.parse(localStorage.getItem(name) ?? "null") ?? fallback; } catch { return fallback; }
+}
+
+// Everything stored is a convenience: a write the store refuses must not stop the panel.
+function store(name, text) {
+  try { localStorage.setItem(name, text); } catch (e) { console.log(`issues: couldn't keep ${name}: ${e?.message ?? e}`); }
+}
+
+// UTF-8 size of a string (Korean is 3 bytes a character, `length` counts it as 1).
+function bytes(text) {
+  let n = 0;
+  for (let k = 0; k < text.length; k++) {
+    const c = text.charCodeAt(k);
+    if (c < 0x80) n += 1;
+    else if (c < 0x800) n += 2;
+    else if (c >= 0xd800 && c < 0xdc00) { n += 4; k++; }   // a surrogate pair
+    else n += 3;
+  }
+  return n;
 }
 
 function location() {
@@ -171,13 +189,13 @@ export default class Issues extends View {
     this.places[key] = { root, repo, on };
     const keys = Object.keys(this.places);
     for (const k of keys.slice(0, Math.max(0, keys.length - KEEP_PLACES))) delete this.places[k];
-    localStorage.setItem("places", JSON.stringify(this.places));
+    store("places", JSON.stringify(this.places));
   }
 
   forget(key) {
     if (!(key in this.places)) return;
     delete this.places[key];
-    localStorage.setItem("places", JSON.stringify(this.places));
+    store("places", JSON.stringify(this.places));
   }
 
   // Keep a repository's issues for the next switch; the oldest go when there are too many.
@@ -186,23 +204,23 @@ export default class Issues extends View {
     this.cache.set(repo, { issues, fetched });
     while (this.cache.size > KEEP_REPOS) this.cache.delete(this.cache.keys().next().value);
     let text = JSON.stringify([...this.cache]);
-    while (text.length > KEEP_BYTES && this.cache.size > 1) {
+    while (bytes(text) > KEEP_BYTES && this.cache.size > 1) {
       this.cache.delete(this.cache.keys().next().value);
       text = JSON.stringify([...this.cache]);
     }
-    localStorage.setItem("cache", text.length > KEEP_BYTES ? "[]" : text);
+    store("cache", bytes(text) > KEEP_BYTES ? "[]" : text);
   }
 
   setView(view, cx) {
     this.view = view;
-    localStorage.setItem("view", view);
+    store("view", view);
     cx.notify();
   }
 
   toggle(group, cx) {
     const k = `${this.view}:${group}`;
     if (this.collapsed.has(k)) this.collapsed.delete(k); else this.collapsed.add(k);
-    localStorage.setItem("collapsed", JSON.stringify([...this.collapsed]));
+    store("collapsed", JSON.stringify([...this.collapsed]));
     cx.notify();
   }
 
@@ -372,7 +390,7 @@ export default class Issues extends View {
     const group = groups.find(g => g.issues.some(i => i.number === number));
     if (!group) return this.open(`https://github.com/${this.repo}/issues/${number}`);
     const k = `${this.view}:${group.id}`;
-    if (this.collapsed.has(k)) { this.collapsed.delete(k); localStorage.setItem("collapsed", JSON.stringify([...this.collapsed])); }
+    if (this.collapsed.has(k)) { this.collapsed.delete(k); store("collapsed", JSON.stringify([...this.collapsed])); }
     let index = 0;
     for (const g of groups) {
       index++;
