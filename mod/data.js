@@ -5,7 +5,7 @@
 //
 // Any repository works without settings: GitHub's own issue types, "blocked by" relations and
 // sub-issues come first, and labels are read by the spellings repositories commonly use
-// (priorityOf, typeOf, areaOf below).
+// (priorityOf, typeOf, areaOf, isBlockedLabel below).
 
 import { exec } from "herdr";
 
@@ -107,6 +107,13 @@ export function typeOf(name) {
 export function areaOf(name) {
   const m = /^(?:area|component|scope)\s*[:/]\s*(.+)$/i.exec(name.trim());
   return m ? m[1].trim() : null;
+}
+
+// Does a label say that an issue can't go on: `blocked`, `blocked: upstream`, `blocked by design`,
+// `status: blocked`, `S-blocked`? Not `unblocked`, `blocker` or `blocked users`, which say something else.
+export function isBlockedLabel(name) {
+  const s = name.trim().toLowerCase().replace(/^(?:status|state|s)\s*[:/\-]\s*/, "");
+  return /^blocked(?:$|\s*[:/(]|[\s\-_]+(?:by|on|upstream|external|externally)(?![a-z0-9]))/.test(s);
 }
 
 // What an issue's labels (and GitHub issue type, which wins over type labels) say.
@@ -287,16 +294,21 @@ export function grouped(view, issues) {
     return by(keys, i => [...new Set(i[field].map(x => x.toLowerCase()))], k => titles.get(k), view === "area" ? "No area" : "No type");
   }
   // flow, from GitHub's own relations: what can start now, what waits on its open sub-issues,
-  // and what waits on the issues blocking it.
+  // and what waits on the issues blocking it; then what only a label says is blocked.
   const blocked = issues.filter(i => i.blockedBy.length);
-  const split = issues.filter(i => !i.blockedBy.length && hasOpenSubIssues(i));
-  const ready = issues.filter(i => !i.blockedBy.length && !hasOpenSubIssues(i));
+  const marked = issues.filter(i => !i.blockedBy.length && isBlocked(i));
+  const split = issues.filter(i => !isBlocked(i) && hasOpenSubIssues(i));
+  const ready = issues.filter(i => !isBlocked(i) && !hasOpenSubIssues(i));
   return [
     { id: "ready", title: "Ready to start", issues: sorted(ready) },
     { id: "sub", title: "Waiting on sub-issues", issues: sorted(split) },
     { id: "blocked", title: "Waiting on other issues", issues: sorted(blocked) },
+    { id: "marked", title: "Marked as blocked", issues: sorted(marked) },
   ].filter(g => g.issues.length);
 }
+
+// By an open issue, or by a label.
+export const isBlocked = i => i.blockedBy.length > 0 || i.names.some(isBlockedLabel);
 
 const hasOpenSubIssues = i => Boolean(i.sub && i.sub.completed < i.sub.total);
 

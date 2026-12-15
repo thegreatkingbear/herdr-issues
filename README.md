@@ -10,7 +10,7 @@ relations and sub-issues first, and reads labels in the spellings repositories c
 | View | Grouped by |
 |---|---|
 | Priority | P0 (urgent) to P3 (low), from labels such as `priority:P1`, `P1`, `P1: High`, `priority-2`, `priority: high`, `high priority`, `prio:low` or Kubernetes' `priority/critical-urgent`; levels past 3 (`P4`) count as P3. Issues without one go under "No priority" |
-| Flow | Ready to start · Waiting on sub-issues (open sub-issues) · Waiting on other issues (open blocked-by) |
+| Flow | Ready to start · Waiting on sub-issues (open sub-issues) · Waiting on other issues (open blocked-by) · Marked as blocked (a label such as `blocked`, `blocked: upstream`, `blocked by …`, `status: blocked` or `S-blocked`, and no open blocked-by) |
 | Area | `area:*`, `area/*`, `component:*` and `scope:*` labels. Listed only when an open issue has one |
 | Type | The issue's GitHub issue type (Bug, Feature, Task…) when it has one; otherwise `type:*` and `kind/*` labels and the common type labels `bug` · `security` · `performance` · `feature` · `enhancement` · `task` · `refactor` · `tech-debt` · `chore` · `documentation` · `question` |
 
@@ -33,8 +33,8 @@ relations and sub-issues first, and reads labels in the spellings repositories c
   type to filter, and Enter or **+ Create "…"** makes a label the repository doesn't have and adds it.
   **Edit** turns the title and body into fields: Save (or ⌘↩, Ctrl+Enter outside macOS) writes them to GitHub, Cancel drops them.
   Save is refused if the issue was changed on GitHub after editing started.
-- Labels are free-form on GitHub. The panel only gives meaning to the priority, area and type labels
-  above; any other label shows as a chip on the card.
+- Labels are free-form on GitHub. The panel only gives meaning to the priority, area, type and blocked
+  labels above; any other label shows as a chip on the card.
 - While shown, the panel reloads every 5 minutes, when you move to another folder, a few seconds after a
   commit, merge, pull or push moves the repository's branches (checked every 20 seconds with `git`), and
   when you click ↻. While hidden it runs neither `git` nor `gh`; it catches up when it shows again.
