@@ -1,6 +1,7 @@
 {
   "place": "none",
   "title": "Issues",
+  "focusable": true,
   "palette": [
     { "title": "GitHub Issues: refresh", "command": "issues.refresh", "words": "github issue refresh reload" }
   ]

@@ -11,15 +11,26 @@ const mod = join(dirname(fileURLToPath(import.meta.url)), "../mod");
 const dir = mkdtempSync(join(tmpdir(), "herdr-issues-"));
 
 const app = globalThis.app = {};
-const element = globalThis.element = () => new Proxy(function () {}, {
-  get: (_t, k) => k === Symbol.toPrimitive ? () => "" : (..._a) => element(),
-  apply: () => element(),
-});
+// An element notes which of its methods were called (`app.drawn`, one Set an element).
+const element = globalThis.element = () => {
+  const calls = new Set();
+  app.drawn?.push(calls);
+  const el = new Proxy(function () {}, {
+    get: (_t, k) => k === Symbol.toPrimitive ? () => "" : (...a) => {
+      calls.add(k);
+      if (k === "when" && a[0]) a[1](el);
+      return el;
+    },
+    apply: () => element(),
+  });
+  return el;
+};
 globalThis.localStorage = { data: new Map(), getItem(k) { return this.data.get(k) ?? null; }, setItem(k, v) { this.data.set(k, v); } };
 
 writeFileSync(join(dir, "herdr.mjs"), `
 const a = globalThis.app;
-export const spaces = () => [{ active: true, folder: a.folder, machine: null }], panes = () => [], focused = () => null;
+export const run = (...args) => { a.commands.push(args); };
+export const spaces = () => [{ active: true, folder: a.folder, machine: null }], panes = () => [], focused = () => a.pane ?? null;
 export const exec = (...args) => a.exec(...args);
 export const theme = () => new Proxy({}, { get: () => "#000000" }), props = () => ({ bare: true });
 export const window = () => ({ visible: a.visible, platform: a.platform }), layout = () => a.layout;
@@ -29,7 +40,7 @@ writeFileSync(join(dir, "kit.mjs"), `
 export class View {}
 const e = globalThis.element;
 export const div = e, svg = e, v_flex = e, h_flex = e, Popover = e(), Scrollbar = e(), TextView = e(), Input = e(), Textarea = e();
-export const ScrollHandle = { new: e }, InputState = { new: ({ value = "" } = {}) => ({ value: () => value, set_value(v) { value = v; }, on() {}, focus() {}, blur() { this.left = true; }, release() {} }) }, TextareaState = { new: e };
+export const ScrollHandle = { new: e }, InputState = { new: ({ value = "" } = {}) => ({ value: () => value, set_value(v) { value = v; }, on() {}, focus() { app.focus = "search"; }, blur() { this.left = true; }, release() {} }) }, TextareaState = { new: e };
 `);
 const copy = (name, change) => writeFileSync(join(dir, name.replace(/\.js$/, ".mjs")), change(readFileSync(join(mod, name), "utf8")));
 copy("data.js", s => s.replace('from "herdr"', 'from "./herdr.mjs"'));
@@ -45,14 +56,14 @@ const tree = ({ hidden = false, active = "issues" } = {}) => ({ type: "row", chi
 async function open({ stored = {}, ...state } = {}) {
   localStorage.data.clear();
   for (const [k, v] of Object.entries(stored)) localStorage.setItem(k, JSON.stringify(v));
-  Object.assign(app, { folder: "/a", visible: true, platform: "macos", layout: tree(), refs: "1", issues: [], labels: ["P1"], ran: [], urls: [] }, state);
+  Object.assign(app, { folder: "/a", visible: true, platform: "macos", layout: tree(), refs: "1", issues: [], labels: ["P1"], commands: [], pane: null, copied: undefined, focus: null, ran: [], urls: [] }, state);
   app.exec = async (cmd, args, { cwd } = {}) => {
     app.ran.push(`${cmd} ${args[0]}`);
     const out = args[0] === "rev-parse" ? cwd : args[0] === "for-each-ref" ? app.refs : args[0] === "repo" ? `me${cwd}`
       : JSON.stringify({ data: { repository: { labels: { nodes: (app.labels ?? []).map(name => ({ name })) }, issues: { pageInfo: { hasNextPage: false }, nodes: app.issues ?? [] } } } });
     return { code: 0, stdout: out, stderr: "" };
   };
-  const cx = { notify() {}, focus_handle: () => ({}), open_url(url) { app.urls.push(url); }, write_to_clipboard(text) { app.copied = text; }, stop_propagation() {}, sleep: async () => { await app.sleeping?.(); },
+  const cx = { notify() {}, focus_handle: () => { const h = { focus() { app.focus = h; }, is_focused: () => app.focus === h }; return h; }, open_url(url) { app.urls.push(url); }, write_to_clipboard(text) { app.copied = text; }, stop_propagation() {}, sleep: async () => { await app.sleeping?.(); },
     spawn(f) { f(cx); }, timer: { every(_ms, f) { app.tick = () => f(cx); }, after(_ms, f) { app.later = () => f(cx); } } };
   const panel = new Issues();
   panel.init({}, cx);
@@ -226,6 +237,84 @@ for (const platform of ["macos", "windows"]) {
   assert.equal(panel.copied?.number, 7);
   app.later();
   assert.equal(panel.copied, null);
+}
+
+// The keyboard, on two groups: a bug (3), and two issues without a type (2, 1: the newer first).
+{
+  const node = (number, names = []) => ({ number, title: `t${number}`, url: `https://x/${number}`, body: "", createdAt: "2026-01-01", updatedAt: `2026-01-0${number}`,
+    comments: { totalCount: 0 }, assignees: { nodes: [] }, labels: { nodes: names.map(name => ({ name, color: "000000" })) }, blockedBy: { nodes: [] }, blocking: { nodes: [] } });
+  const { panel, cx, draw } = await open({ labels: [], issues: [node(1), node(2), node(3, ["bug"])], pane: { pane: "p1" } });
+  await draw();
+  let stopped = 0;
+  cx.stop_propagation = () => { stopped++; };
+  const press = (key, more = {}) => panel.listKey({ key, ...more }, cx);
+  const here = () => { const r = panel.rows()[panel.at(panel.rows())]; return r.i?.number ?? r.g.id; };
+
+  // Enter and Space also count as a click on the element that holds the keyboard. Were that one that
+  // takes clicks, a key would unfold an issue and the click fold it again.
+  app.drawn = [];
+  await draw();
+  const holding = app.drawn.filter(calls => calls.has("track_focus"));
+  app.drawn = null;
+  assert.ok(holding.length >= 1);
+  assert.ok(!holding.some(calls => calls.has("on_click")), "what holds the keyboard takes no clicks");
+
+  press("down"); press("c");
+  assert.deepEqual([panel.cursor, app.copied, stopped], [null, undefined, 0], "without the keyboard, every key is left alone");
+  panel.handle.focus();
+  press("down", { modifiers: { platform: true } });
+  assert.equal(stopped, 0, "the app's shortcuts too");
+
+  const seen = [];
+  for (let k = 0; k < 6; k++) { press("down"); seen.push(here()); }
+  assert.deepEqual(seen, ["bug", 3, "_none", 2, 1, 1]);
+  press("enter");
+  assert.ok(panel.expanded.has(1));
+  press("right");
+  assert.ok(panel.expanded.has(1), "already unfolded");
+  press("left");
+  assert.ok(!panel.expanded.has(1));
+  press("left");
+  assert.equal(here(), "_none");
+  press("left");
+  assert.deepEqual(panel.rows().map(r => r.i?.number ?? r.g.id), ["bug", 3, "_none"]);
+  press("space"); press("down");
+  assert.equal(here(), 2);
+
+  // Another view keeps the issue; one no longer listed leaves the keyboard on its group.
+  panel.setView("priority", cx); await draw();
+  assert.equal(here(), 2);
+  panel.issues = panel.issues.filter(i => i.number !== 2);
+  assert.equal(here(), "_none");
+
+  press("home"); press("down");
+  press("o"); press("o", { is_held: true }); press("ㅐ");
+  assert.deepEqual(app.urls, ["https://x/3", "https://x/3"], "once a press, and in Korean input");
+  press("c");
+  assert.match(app.copied, /#3: t3/);
+  assert.deepEqual(app.commands.splice(0), [["pane.focus", { pane: "p1" }]], "back to the pane to paste");
+  panel.handle.focus();
+  press("escape");
+  assert.deepEqual(app.commands.splice(0), [["pane.focus", { pane: "p1" }]]);
+
+  // The search field and back, then the menu and back.
+  panel.handle.focus();
+  press("/");
+  assert.equal(app.focus, "search");
+  panel.query.set_value("t1"); panel.toList(cx);
+  assert.deepEqual([app.focus === panel.handle, here()], [true, 1]);
+  press("home"); press("up");
+  assert.equal(app.focus, "search");
+  panel.handle.focus();
+  press("g"); app.later();
+  assert.equal(app.focus, panel.menuFocus);
+  panel.menuKey("enter", [{ id: "flow" }], cx); app.later();
+  assert.equal(app.focus, panel.handle);
+
+  // Nothing listed: the keys that need a row do nothing.
+  panel.query.set_value("nothing");
+  for (const key of ["down", "up", "enter", "c", "o", "left", "end"]) press(key);
+  panel.toList(cx);
 }
 
 console.log("PASS panel");
