@@ -102,7 +102,7 @@ export default class Issues extends View {
     // Folder (`{cwd, on}`) → { root, repo }, and repo → { issues, fetched, ranked }, most recent last.
     this.places = load("places", {});
     this.cache = new Map(load("cache", []));
-    this.scroll = ScrollHandle.new();
+    this.scroll = ScrollHandle.new(); this.drawn = false;
     // The keyboard: the panel's own handle, and the row the keys act on ({ group, number }, number
     // null for a group's header). That row tracks the handle, and keys go up from it to the panel.
     this.handle = cx.focus_handle(); this.cursor = null;
@@ -833,6 +833,11 @@ export default class Issues extends View {
       cx.spawn(async cx => { await cx.sleep(0); this.queued = null; this.due(cx); });
     }
     this.wasShown = shown;
+    // The scrollbar comes with the second draw. After a reload of the mod the window still knows the
+    // bar but the scroll handle is new, with no size before its first layout: the app then warns that
+    // the bar drives nothing.
+    const bar = this.drawn;
+    if (!bar && !checking()) { this.drawn = true; cx.spawn(async cx => { await cx.sleep(0); cx.notify(); }); }
     const t = theme(), bare = props()?.bare === true;
     const issues = this.issues;
     // Area only for a repository whose open issues have areas; its view falls back to the starting one.
@@ -881,6 +886,6 @@ export default class Issues extends View {
         .child(v_flex().id("issues-list").absolute().inset_0().overflow_y_scroll().track_scroll(this.scroll).p(6).gap(2)
           .children(items)
           .when(Boolean(empty), el => el.child(div().p(8).text_color(t.dim).child(empty))))
-        .child(Scrollbar.vertical("issues-list").absolute().inset_0()));
+        .when(bar, el => el.child(Scrollbar.vertical("issues-list").absolute().inset_0())));
   }
 }
