@@ -42,13 +42,14 @@ const tree = ({ hidden = false, active = "issues" } = {}) => ({ type: "row", chi
   { id: "panel", type: "column", hidden, children: [{ id: "panel-body", type: "stack", active, children: [{ id: "files", type: "block" }, slot] }] }] });
 
 // A panel in a fresh window. `ran` lists the programs it ran, `tick` is its timer.
-async function open(state = {}) {
+async function open({ stored = {}, ...state } = {}) {
   localStorage.data.clear();
-  Object.assign(app, { folder: "/a", visible: true, platform: "macos", layout: tree(), refs: "1", issues: [], ran: [], urls: [] }, state);
+  for (const [k, v] of Object.entries(stored)) localStorage.setItem(k, JSON.stringify(v));
+  Object.assign(app, { folder: "/a", visible: true, platform: "macos", layout: tree(), refs: "1", issues: [], labels: ["P1"], ran: [], urls: [] }, state);
   app.exec = async (cmd, args, { cwd } = {}) => {
     app.ran.push(`${cmd} ${args[0]}`);
     const out = args[0] === "rev-parse" ? cwd : args[0] === "for-each-ref" ? app.refs : args[0] === "repo" ? `me${cwd}`
-      : JSON.stringify({ data: { repository: { issues: { pageInfo: { hasNextPage: false }, nodes: app.issues ?? [] } } } });
+      : JSON.stringify({ data: { repository: { labels: { nodes: (app.labels ?? []).map(name => ({ name })) }, issues: { pageInfo: { hasNextPage: false }, nodes: app.issues ?? [] } } } });
     return { code: 0, stdout: out, stderr: "" };
   };
   const cx = { notify() {}, focus_handle: () => ({}), open_url(url) { app.urls.push(url); }, stop_propagation() {}, sleep: async () => { await app.sleeping?.(); },
@@ -140,9 +141,9 @@ for (const platform of ["macos", "windows"]) {
   panel.menuKey("down", views, cx); panel.menuKey("down", views, cx);
   assert.equal(panel.menu.at, "flow");
   assert.equal(panel.menuKey("x", views, cx), false);
-  assert.equal(panel.view, "priority");
+  assert.equal(panel.view, null);
   assert.ok(panel.menuKey("enter", views, cx));
-  assert.deepEqual([panel.view, panel.menu, localStorage.getItem("view")], ["flow", null, "flow"]);
+  assert.deepEqual([panel.view, panel.menu, localStorage.getItem("views")], ["flow", null, '{"me/a":"flow"}']);
   // It was on Area, which the repository no longer has: Enter takes the first view.
   panel.menu = { at: "area" };
   panel.menuKey("enter", views, cx);
@@ -180,6 +181,37 @@ for (const platform of ["macos", "windows"]) {
   app.folder = "/b";
   await draw();
   assert.deepEqual([panel.repo, panel.query.value()], ["me/b", ""]);
+}
+
+// The view: remembered per repository, and until one is chosen Type without priority labels.
+{
+  const { panel, cx, draw } = await open({ labels: ["bug", "blocked: upstream"] });
+  const go = async (folder, labels) => { Object.assign(app, { folder, labels }); await draw(); await draw(); return panel.shownView; };
+  await draw();
+  assert.equal(panel.shownView, "type");
+  assert.equal(await go("/b", ["bug", "priority: high"]), "priority", "a priority label no open issue carries");
+  panel.setView("flow", cx);
+  assert.equal(await go("/a", []), "type", "the choice was for the other repository");
+  assert.equal(await go("/b", ["P1"]), "flow");
+  panel.setView("area", cx);
+  await draw();
+  assert.equal(panel.shownView, "priority", "no open issue has an area");
+  // A first priority label made during a visit counts from the next one.
+  await go("/a", []);
+  app.labels = ["P1"];
+  panel.refresh(cx, true);
+  await settle(); await draw();
+  assert.equal(panel.shownView, "type");
+  await go("/b", []);
+  assert.equal(await go("/a", ["P1"]), "priority");
+}
+
+// Issues an earlier version kept don't say whether there are priority labels: read again, however new.
+{
+  const at = JSON.stringify({ cwd: "/a", on: null });
+  const { panel, draw } = await open({ labels: [], stored: { places: { [at]: { root: "/a", repo: "me/a", on: null } }, cache: [["me/a", { issues: [], fetched: Date.now() }]] } });
+  await draw();
+  assert.equal(panel.shownView, "type");
 }
 
 console.log("PASS panel");

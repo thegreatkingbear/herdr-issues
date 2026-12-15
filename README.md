@@ -14,7 +14,9 @@ relations and sub-issues first, and reads labels in the spellings repositories c
 | Area | `area:*`, `area/*`, `component:*` and `scope:*` labels. Listed only when an open issue has one |
 | Type | The issue's GitHub issue type (Bug, Feature, Task…) when it has one; otherwise `type:*` and `kind/*` labels and the common type labels `bug` · `security` · `performance` · `feature` · `enhancement` · `task` · `refactor` · `tech-debt` · `chore` · `documentation` · `question` |
 
-- Pick the view from **Group by**, with the mouse or with ↑/↓ and Enter once it is open.
+- Pick the view from **Group by**, with the mouse or with ↑/↓ and Enter once it is open. It is remembered
+  per repository. Until you pick one, a repository starts on Type if it has no priority labels, and on
+  Priority otherwise.
 - **Search** narrows every view to the issues that match all the words typed, in the title, the labels, the
   issue type, the assignees or the start of the number. `#12` is that issue, and `@name` looks at assignees
   only. Escape or × clears it.
