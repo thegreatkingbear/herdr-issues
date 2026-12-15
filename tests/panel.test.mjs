@@ -1,0 +1,119 @@
+// When the panel (main.js) reads and what it opens, without Herdr: `node tests/panel.test.mjs`.
+// The app's modules are replaced by stand-ins: elements that accept any call, and a fake window
+// whose folder, layout and visibility the tests change.
+import { readFileSync, writeFileSync, mkdtempSync } from "fs";
+import { tmpdir } from "os";
+import { join, dirname } from "path";
+import { fileURLToPath, pathToFileURL } from "url";
+import assert from "assert/strict";
+
+const mod = join(dirname(fileURLToPath(import.meta.url)), "../mod");
+const dir = mkdtempSync(join(tmpdir(), "herdr-issues-"));
+
+const app = globalThis.app = {};
+const element = globalThis.element = () => new Proxy(function () {}, {
+  get: (_t, k) => k === Symbol.toPrimitive ? () => "" : (..._a) => element(),
+  apply: () => element(),
+});
+globalThis.localStorage = { data: new Map(), getItem(k) { return this.data.get(k) ?? null; }, setItem(k, v) { this.data.set(k, v); } };
+
+writeFileSync(join(dir, "herdr.mjs"), `
+const a = globalThis.app;
+export const spaces = () => [{ active: true, folder: a.folder, machine: null }], panes = () => [], focused = () => null;
+export const exec = (...args) => a.exec(...args);
+export const theme = () => new Proxy({}, { get: () => "#000000" }), props = () => ({ bare: true });
+export const window = () => ({ visible: a.visible, platform: a.platform }), layout = () => a.layout;
+export const nextCommand = () => new Promise(() => {}), checking = () => false;
+`);
+writeFileSync(join(dir, "kit.mjs"), `
+export class View {}
+const e = globalThis.element;
+export const div = e, svg = e, v_flex = e, h_flex = e, Scrollbar = e(), TextView = e(), Input = e(), Textarea = e();
+export const ScrollHandle = { new: e }, InputState = { new: e }, TextareaState = { new: e };
+`);
+const copy = (name, change) => writeFileSync(join(dir, name.replace(/\.js$/, ".mjs")), change(readFileSync(join(mod, name), "utf8")));
+copy("data.js", s => s.replace('from "herdr"', 'from "./herdr.mjs"'));
+copy("main.js", s => s.replace('from "herdr"', 'from "./herdr.mjs"').replace(/from "gpui-(kit|base)"/g, 'from "./kit.mjs"').replace("./data.js", "./data.mjs"));
+const { default: Issues } = await import(pathToFileURL(join(dir, "main.mjs")));
+
+const settle = async () => { for (let k = 0; k < 5; k++) await new Promise(r => setTimeout(r, 0)); };
+const slot = { id: "issues", type: "block", content: { mod: "issues" } };
+const tree = ({ hidden = false, active = "issues" } = {}) => ({ type: "row", children: [
+  { id: "panel", type: "column", hidden, children: [{ id: "panel-body", type: "stack", active, children: [{ id: "files", type: "block" }, slot] }] }] });
+
+// A panel in a fresh window. `ran` lists the programs it ran, `tick` is its timer.
+async function open(state = {}) {
+  localStorage.data.clear();
+  Object.assign(app, { folder: "/a", visible: true, platform: "macos", layout: tree(), refs: "1", ran: [], urls: [] }, state);
+  app.exec = async (cmd, args, { cwd } = {}) => {
+    app.ran.push(`${cmd} ${args[0]}`);
+    const out = args[0] === "rev-parse" ? cwd : args[0] === "for-each-ref" ? app.refs : args[0] === "repo" ? `me${cwd}`
+      : JSON.stringify({ data: { repository: { issues: { pageInfo: { hasNextPage: false }, nodes: [] } } } });
+    return { code: 0, stdout: out, stderr: "" };
+  };
+  const cx = { notify() {}, open_url(url) { app.urls.push(url); }, stop_propagation() {}, sleep: async () => { await app.sleeping?.(); },
+    spawn(f) { f(cx); }, timer: { every(_ms, f) { app.tick = () => f(cx); }, after() {} } };
+  const panel = new Issues();
+  panel.init({}, cx);
+  await settle();
+  return { panel, cx, ran: () => app.ran.splice(0), draw: async () => { panel.render(cx); await settle(); }, tick: async () => { app.tick(); await settle(); } };
+}
+
+// Hidden in every way a panel can be: nothing runs at the start, on the timer, on a draw or for a new folder.
+for (const [how, state] of Object.entries({
+  "panel hidden": { layout: tree({ hidden: true }) }, "another tab of the panel": { layout: tree({ active: "files" }) }, "window hidden": { visible: false },
+})) {
+  const p = await open(state);
+  await p.draw(); await p.tick();
+  app.folder = "/b";
+  await p.draw(); await p.tick();
+  assert.deepEqual(p.ran(), [], `${how}: nothing runs`);
+  Object.assign(app, { layout: tree(), visible: true });
+  await p.draw();
+  assert.equal(p.panel.repo, "me/b", `${how}: reads the current folder once shown`);
+  assert.equal(p.ran().filter(r => r === "gh api").length, 1, `${how}: one read`);
+}
+
+// Shown: a new folder is read on the next draw, and an unchanged one isn't read again.
+{
+  const p = await open();
+  assert.equal(p.panel.repo, "me/a");
+  p.ran();
+  await p.draw();
+  assert.deepEqual(p.ran(), []);
+  app.folder = "/b";
+  await p.draw();
+  assert.equal(p.panel.repo, "me/b");
+}
+
+// Hidden and shown again in the same folder: read again only when the issues are old.
+for (const [age, reads] of [[0, 0], [6 * 60 * 1000, 1]]) {
+  const p = await open();
+  app.layout = tree({ hidden: true });
+  await p.tick();
+  p.ran(); p.panel.fetched = Date.now() - age;
+  app.layout = tree();
+  await p.draw();
+  assert.equal(p.ran().filter(r => r === "gh api").length, reads, `shown again after ${age} ms`);
+}
+
+// A branch moved, and the panel was hidden before GitHub was read: the read waits until it shows.
+{
+  const p = await open();
+  await p.tick();
+  app.refs = "2"; p.ran();
+  app.sleeping = () => { app.layout = tree({ hidden: true }); };
+  await p.tick();
+  assert.ok(!p.ran().includes("gh api"), "not read while hidden");
+  app.sleeping = null; app.layout = tree();
+  await p.draw();
+  assert.ok(p.ran().includes("gh api"), "read once shown");
+}
+
+// Not in the layout at all (opened as a pane): it counts as shown.
+{
+  const p = await open({ layout: { type: "row", children: [] } });
+  assert.equal(p.panel.repo, "me/a");
+}
+
+console.log("PASS panel");

@@ -28,9 +28,10 @@ relations and sub-issues first, and reads labels in the spellings repositories c
   **Edit** turns the title and body into fields: Save (or ⌘↩) writes them to GitHub, Cancel drops them.
   Save is refused if the issue was changed on GitHub after editing started.
 - Labels are free-form on GitHub. The panel only gives meaning to the priority, area and type labels
-  above; any other label shows as a chip on the card. The panel reloads every 5 minutes (only while shown),
-  when you move to another folder, a few seconds after a commit, merge, pull or push moves the repository's
-  branches (checked every 20 seconds with `git`, while shown), and when you click ↻.
+  above; any other label shows as a chip on the card.
+- While shown, the panel reloads every 5 minutes, when you move to another folder, a few seconds after a
+  commit, merge, pull or push moves the repository's branches (checked every 20 seconds with `git`), and
+  when you click ↻. While hidden it runs neither `git` nor `gh`; it catches up when it shows again.
 
 ## Requirements
 
@@ -61,5 +62,5 @@ mod/main.js      the panel: header, view switch, summary, grouped list
 mod/data.js      gh GraphQL queries, grouping and sorting (no UI)
 mod/mod.json     the Herdr mod manifest (command palette: "GitHub Issues: refresh")
 install.py       the install script
-tests/           node tests/grouping.test.mjs
+tests/           node tests/grouping.test.mjs, node tests/panel.test.mjs
 ```

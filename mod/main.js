@@ -59,14 +59,19 @@ function location() {
   return { cwd: pane?.cwd || f?.cwd || space?.folder || null, on };
 }
 
-// Is a block showing this mod on screen: no hidden column above it, and the chosen child of every stack?
-function shownInLayout(node, parents = []) {
-  if (!node || typeof node !== "object") return false;
-  if (node.content?.mod === "issues") {
-    const chain = [...parents, node];
-    return chain.every((n, k) => !n.hidden && (n.type !== "stack" || !chain[k + 1] || n.active === chain[k + 1].id));
+// Is a block showing this mod on screen: nothing hidden around it, and every stack around it on its
+// child? Null when the layout has no block of this mod, so it was opened some other way (a pane, a window).
+function shownInLayout(node, shown = true) {
+  if (!node || typeof node !== "object") return null;
+  const here = shown && !node.hidden;
+  if (node.content?.mod === "issues") return here;
+  let found = null;
+  for (const c of node.children ?? []) {
+    const r = shownInLayout(c, here && (node.type !== "stack" || node.active === c.id));
+    if (r) return true;
+    if (r === false) found = false;
   }
-  return (node.children ?? []).some(c => shownInLayout(c, [...parents, node]));
+  return found;
 }
 
 export default class Issues extends View {
@@ -87,7 +92,7 @@ export default class Issues extends View {
     this.cache = new Map(load("cache", []));
     this.scroll = ScrollHandle.new();
     if (checking()) return;
-    this.refresh(cx);
+    this.due(cx);
     cx.timer.every(20000, cx => this.due(cx));
     cx.spawn(async cx => {
       for (;;) {
@@ -98,13 +103,14 @@ export default class Issues extends View {
   }
 
   shown() {
-    return window()?.visible !== false && shownInLayout(layout());
+    return window()?.visible !== false && shownInLayout(layout()) !== false;
   }
 
+  // Hidden, the panel runs nothing, not even for a new folder; `render` calls this once it shows again.
   due(cx) {
-    const key = JSON.stringify(location());
-    if (key !== this.key) return this.refresh(cx);
-    if (!this.shown()) return;
+    this.wasShown = this.shown();
+    if (!this.wasShown) return;
+    if (JSON.stringify(location()) !== this.key) return this.refresh(cx);
     if (Date.now() - this.fetched > EVERY) this.refresh(cx);
     this.checkRefs(cx);
   }
@@ -124,6 +130,7 @@ export default class Issues extends View {
         this.refs = { at, list: r.stdout };
         if (seen?.at !== at || seen.list === r.stdout) return;
         await cx.sleep(SETTLE);
+        if (!this.shown()) { this.wasShown = false; this.refs = seen; return; }   // hidden meanwhile: found again once shown
         if (JSON.stringify({ root: this.root, on: this.on }) === at) this.reread(cx);
       } catch {
         // git couldn't run or the machine is away: the timed read still comes
@@ -559,14 +566,15 @@ export default class Issues extends View {
   }
 
   render(cx) {
-    // A new folder: read it after this render. `cx.notify()` throws during render, and a task's
-    // body runs at once up to its first await, so it waits a tick first (calling refresh here
-    // directly left the panel stuck on "Loading issues…" until ↻).
-    const here = JSON.stringify(location());
-    if (!checking() && here !== this.key && here !== this.queued) {
+    // Shown again, or a new folder while shown: read it after this render. `cx.notify()` throws
+    // during render, and a task's body runs at once up to its first await, so it waits a tick
+    // first (calling refresh here directly left the panel stuck on "Loading issues…" until ↻).
+    const here = JSON.stringify(location()), shown = !checking() && this.shown();
+    if (shown && (!this.wasShown || here !== this.key) && here !== this.queued) {
       this.queued = here;
-      cx.spawn(async cx => { await cx.sleep(0); this.queued = null; this.refresh(cx); });
+      cx.spawn(async cx => { await cx.sleep(0); this.queued = null; this.due(cx); });
     }
+    this.wasShown = shown;
     const t = theme(), bare = props()?.bare === true;
     const issues = this.issues;
     // The Area tab only for a repository whose open issues have areas; its view falls back to Priority.
