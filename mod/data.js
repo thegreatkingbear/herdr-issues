@@ -230,6 +230,22 @@ export function sorted(list) {
   return [...list].sort((a, b) => weight(a) - weight(b) || b.updated - a.updated);
 }
 
+// The issues that match every word typed: in the title, a label, the issue type or an assignee, or
+// at the start of the number. `#12` is that issue, or while there is none the numbers that start
+// so; `@name` looks at assignees only.
+export function search(issues, text) {
+  const words = text.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return issues;
+  const exact = new Set(words.filter(w => issues.some(i => w === `#${i.number}`)));
+  return issues.filter(i => {
+    const number = String(i.number), people = i.assignees.map(a => a.toLowerCase());
+    const texts = [i.title, ...i.names, i.issueType ?? ""].map(x => x.toLowerCase()).concat(people);
+    return words.every(w => /^#\d+$/.test(w) ? (exact.has(w) ? w === `#${number}` : number.startsWith(w.slice(1)))
+      : /^@./.test(w) ? people.some(a => a.includes(w.slice(1)))
+      : number.startsWith(w) || texts.some(x => x.includes(w)));
+  });
+}
+
 export const VIEWS = [
   { id: "priority", label: "Priority" },
   { id: "flow", label: "Flow" },

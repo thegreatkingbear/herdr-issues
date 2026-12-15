@@ -15,6 +15,9 @@ relations and sub-issues first, and reads labels in the spellings repositories c
 | Type | The issue's GitHub issue type (Bug, Feature, Task…) when it has one; otherwise `type:*` and `kind/*` labels and the common type labels `bug` · `security` · `performance` · `feature` · `enhancement` · `task` · `refactor` · `tech-debt` · `chore` · `documentation` · `question` |
 
 - Pick the view from **Group by**, with the mouse or with ↑/↓ and Enter once it is open.
+- **Search** narrows every view to the issues that match all the words typed, in the title, the labels, the
+  issue type, the assignees or the start of the number. `#12` is that issue, and `@name` looks at assignees
+  only. Escape or × clears it.
 - Order within a group: priority → `release` → bug → blocks the most other issues → most recently updated.
 - Dependencies come from GitHub's built-in "blocked by" relations and sub-issues. Each issue shows
   `waits #N` (must finish first), `→ #N` (issues this one blocks), `parent #N` and `sub 1/3`.
@@ -59,8 +62,8 @@ notice changes in a symlinked mod folder. Run it again after editing `mod/` and 
 ## Layout of the repository
 
 ```
-mod/main.js      the panel: header, Group by menu, summary, grouped list
-mod/data.js      gh GraphQL queries, grouping and sorting (no UI)
+mod/main.js      the panel: header, Group by menu, search, summary, grouped list
+mod/data.js      gh GraphQL queries, grouping, searching and sorting (no UI)
 mod/mod.json     the Herdr mod manifest (command palette: "GitHub Issues: refresh")
 install.py       the install script
 tests/           node tests/grouping.test.mjs, node tests/panel.test.mjs

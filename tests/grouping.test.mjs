@@ -11,7 +11,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const source = readFileSync(join(here, "../mod/data.js"), "utf8").replace(/^import \{ exec \} from "herdr";$/m, "const exec = null;");
 const copy = join(mkdtempSync(join(tmpdir(), "herdr-issues-")), "data.mjs");
 writeFileSync(copy, source);
-const { grouped, sorted, classify, priorityOf, typeOf, areaOf, priorityLabel, priorityLevels } = await import(copy);
+const { grouped, search, sorted, classify, priorityOf, typeOf, areaOf, priorityLabel, priorityLevels } = await import(copy);
 
 // Priority labels in the spellings repositories use, mapped to 0 (most urgent) to 3.
 const priorities = {
@@ -65,4 +65,15 @@ assert.deepEqual(shape("area"), [["raids", [2]], ["ui", [1, 2]], ["No area", [4,
 // Types in the usual order; the issue type "Feature" and the label `type:feature` are one group, titled as first seen.
 assert.deepEqual(shape("type"), [["bug", [1]], ["feature", [4, 2]], ["enhancement", [3]], ["documentation", [5]]]);
 assert.deepEqual(sorted(issues).map(i => i.number), [4, 1, 5, 3, 2]);
+// Search: every word must match, in the title, a label, the issue type, an assignee or the start of the number.
+{
+  const mk = (number, title, names, assignees = [], issueType = null) => ({ number, title, names, assignees, issueType });
+  const list = [mk(12, "Cache the tiles", ["good first issue", "area:ui"], ["Robin"]), mk(120, "Fix the 12 hour clock", ["bug"]), mk(3, "Say hello to robin", [], ["noor"], "Feature")];
+  const found = text => search(list, text).map(i => i.number);
+  for (const [text, want] of [["", [12, 120, 3]], ["  ", [12, 120, 3]], ["TILES", [12]], ["12", [12, 120]], ["#12", [12]], ["#1", [12, 120]], ["#120", [120]], ["hour", [120]],
+    ["good first", [12]], ["area:ui", [12]], ["feature", [3]], ["robin", [12, 3]], ["@robin", [12]], ["robin hello", [3]], ["bug tiles", []], ["#3", [3]], ["20", []]]) {
+    assert.deepEqual(found(text), want, `search "${text}"`);
+  }
+}
+
 console.log("PASS grouping");

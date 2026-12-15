@@ -6,7 +6,7 @@
 //   refresh()   finds the repository (git, then `gh repo view`) and reads its issues (data.js)
 //   due()       on a timer: reads again when the folder changed, every few minutes while shown,
 //               and soon after a commit, merge, pull or push moves the repository's branches
-//   render()    the header, the Group by menu with a one-line summary, and the grouped list
+//   render()    the header, the Group by menu and the search field, a one-line summary, and the grouped list
 //
 // Switching projects is instant for a folder seen before: which repository a folder belongs to
 // is remembered (↻ looks it up again), and the last few repositories' issues are kept and shown
@@ -20,7 +20,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Popover, Scrollbar, ScrollHandle, TextView, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { spaces, panes, focused, exec, theme, props, window, layout, nextCommand, checking } from "herdr";
-import { repoOf, fetchIssues, grouped, VIEWS, ago, setPriority, editIssue, isPriority, classify, areaOf, typeOf,
+import { repoOf, fetchIssues, search, grouped, VIEWS, ago, setPriority, editIssue, isPriority, classify, areaOf, typeOf,
   priorityLabel, priorityLevels, listLabels, createLabel, addLabel, removeLabel } from "./data.js";
 
 const EVERY = 5 * 60 * 1000;
@@ -95,6 +95,12 @@ export default class Issues extends View {
     this.scroll = ScrollHandle.new();
     // The Group by menu while it is open: { at }, the view the arrow keys are on.
     this.menu = null; this.menuFocus = cx.focus_handle();
+    // The search field. While it has text every group starts unfolded, and the ones folded
+    // meanwhile are kept apart from the saved ones.
+    this.query = InputState.new({ placeholder: "Search" }); this.querying = false; this.foldedInSearch = new Set();
+    this.query.on("change", (_e, cx) => this.searched(cx));
+    this.query.on("focus", (_e, cx) => { this.querying = true; cx.notify(); });
+    this.query.on("blur", (_e, cx) => { this.querying = false; cx.notify(); });
     if (checking()) return;
     this.due(cx);
     cx.timer.every(20000, cx => this.due(cx));
@@ -190,7 +196,7 @@ export default class Issues extends View {
 
   // Switch the panel to a repository, with its kept issues if there are any.
   show(repo, root, on) {
-    if (repo !== this.repo) { this.flash = null; this.expanded.clear(); this.failed.clear(); this.stopEditing(); this.stopPicking(); }
+    if (repo !== this.repo) { this.flash = null; this.expanded.clear(); this.failed.clear(); this.stopEditing(); this.stopPicking(); this.clearSearch(); }
     const kept = repo ? this.cache.get(repo) : null;
     this.repo = repo; this.root = root; this.on = on; this.error = null;
     this.issues = kept?.issues ?? []; this.fetched = kept?.fetched ?? 0;
@@ -229,6 +235,36 @@ export default class Issues extends View {
     cx.notify();
   }
 
+  // The groups folded now, as `view:group`: the saved ones, or a search's own.
+  folded() {
+    return this.query.value().trim() ? this.foldedInSearch : this.collapsed;
+  }
+
+  fold(k, on) {
+    const set = this.folded();
+    if (on) set.add(k); else set.delete(k);
+    if (set === this.collapsed) store("collapsed", JSON.stringify([...set]));
+  }
+
+  // The search text changed: start again at the top of the list.
+  searched(cx) {
+    if (!this.query.value().trim()) this.foldedInSearch.clear();
+    this.scroll.scroll_to_item(0);
+    cx.notify();
+  }
+
+  clearSearch() {
+    if (this.query.value()) this.query.set_value("");
+    this.foldedInSearch.clear();
+  }
+
+  // Escape in the search field: clear it, or leave it when it is empty.
+  searchKey(key, cx) {
+    if (key !== "escape") return false;
+    if (this.query.value()) { this.clearSearch(); this.searched(cx); } else this.query.blur();
+    return true;
+  }
+
   // A key in the open Group by menu: ↑/↓ move, Enter chooses (Escape is the popover's). True when taken.
   menuKey(key, views, cx) {
     if (!this.menu) return false;
@@ -239,6 +275,20 @@ export default class Issues extends View {
     else return false;
     cx.notify();
     return true;
+  }
+
+  searchField(t) {
+    return h_flex().id("issues-search").flex_1().min_w(0).h(24).px(7).gap(5).items_center().rounded(6).border_1()
+      .border_color(this.querying ? t.accent : t.input).bg(t.background).cursor_text()
+      .tooltip("Search titles, numbers, labels and assignees (#12 for a number, @name for an assignee)")
+      .on_click(() => this.query.focus())
+      .on_key_down((e, cx) => { if (this.searchKey(e.key, cx)) cx.stop_propagation(); })
+      .child(svg("mods/workspace-chrome/search.svg").flex_none().size(11).text_color(t.dim))
+      .child(div().flex_1().min_w(0).child(Input.new(this.query).w_full().text_size(11.5).text_color(t.foreground)))
+      .when(Boolean(this.query.value()), el => el.child(div().id("issues-search-clear").flex_none().size(16).flex().items_center().justify_center()
+        .rounded(4).cursor_pointer().hover(s => s.bg(t.hover)).tooltip("Clear the search")
+        .on_click((_e, cx) => { cx.stop_propagation(); this.clearSearch(); this.searched(cx); this.query.focus(); })
+        .child(svg("mods/workspace-chrome/x.svg").size(10).text_color(t.muted))));
   }
 
   // "Group by <view>", and the menu of views it opens.
@@ -264,8 +314,7 @@ export default class Issues extends View {
 
   toggle(group, cx) {
     const k = `${this.shownView ?? this.view}:${group}`;
-    if (this.collapsed.has(k)) this.collapsed.delete(k); else this.collapsed.add(k);
-    store("collapsed", JSON.stringify([...this.collapsed]));
+    this.fold(k, !this.folded().has(k));
     cx.notify();
   }
 
@@ -438,18 +487,20 @@ export default class Issues extends View {
   }
 
   // Scroll to an issue in this view and light it for a moment; one not in the list opens on GitHub.
+  // One the search leaves out ends the search.
   jump(number, cx) {
-    const view = this.shownView ?? this.view;
-    const groups = grouped(view, this.issues);
+    const view = this.shownView ?? this.view, among = list => list.some(i => i.number === number);
+    if (among(this.issues) && !among(search(this.issues, this.query.value()))) this.clearSearch();
+    const groups = grouped(view, search(this.issues, this.query.value()));
     const group = groups.find(g => g.issues.some(i => i.number === number));
     if (!group) return this.open(`https://github.com/${this.repo}/issues/${number}`, cx);
     const k = `${view}:${group.id}`;
-    if (this.collapsed.has(k)) { this.collapsed.delete(k); store("collapsed", JSON.stringify([...this.collapsed])); }
+    if (this.folded().has(k)) this.fold(k, false);
     let index = 0;
     for (const g of groups) {
       index++;
       if (g === group) { index += g.issues.findIndex(i => i.number === number); break; }
-      if (!this.collapsed.has(`${view}:${g.id}`)) index += g.issues.length;
+      if (!this.folded().has(`${view}:${g.id}`)) index += g.issues.length;
     }
     this.flash = number;
     this.scroll.scroll_to_item(index);
@@ -619,14 +670,15 @@ export default class Issues extends View {
     // Area only for a repository whose open issues have areas; its view falls back to Priority.
     const views = VIEWS.filter(v => v.id !== "area" || issues.some(i => i.areas.length));
     const view = this.shownView = views.some(v => v.id === this.view) ? this.view : "priority";
-    const groups = grouped(view, issues);
+    const text = this.query.value().trim(), found = search(issues, text), folded = this.folded();
+    const groups = grouped(view, found);
     const blocked = issues.filter(i => i.blockedBy.length).length;
     const unranked = issues.filter(i => i.priority === null).length;
-    const summary = [`${issues.length} open`, blocked && `${blocked} blocked`, unranked && `${unranked} no priority`].filter(Boolean).join(" · ");
+    const summary = text ? `${found.length} of ${issues.length} open match` : [`${issues.length} open`, blocked && `${blocked} blocked`, unranked && `${unranked} no priority`].filter(Boolean).join(" · ");
 
     const items = [];
     for (const g of groups) {
-      const closed = this.collapsed.has(`${view}:${g.id}`);
+      const closed = folded.has(`${view}:${g.id}`);
       items.push(h_flex().id(`group-${g.id}`).flex_none().h(26).mt(items.length ? 6 : 0).px(6).gap(6).items_center().rounded(6).cursor_pointer()
         .hover(s => s.bg(t.hover)).on_click((_e, cx) => this.toggle(g.id, cx))
         .child(svg(`mods/workspace-chrome/chevron-${closed ? "right" : "down"}.svg`).size(12).text_color(t.dim))
@@ -635,7 +687,7 @@ export default class Issues extends View {
       if (!closed) for (const i of g.issues) items.push(this.row(i, t));
     }
 
-    const empty = this.error ? null : this.loading && !issues.length ? "Loading issues…" : !issues.length && this.repo ? "No open issues" : null;
+    const empty = this.error ? null : this.loading && !issues.length ? "Loading issues…" : !issues.length && this.repo ? "No open issues" : issues.length && !found.length ? "No issues match" : null;
 
     return v_flex().id("issues").size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(12.5)
       .when(!bare, el => el.rounded(10).bg(t.background).border_1().border_color(t.border))
@@ -649,10 +701,11 @@ export default class Issues extends View {
           .tooltip(this.fetched ? `Refresh (last: ${ago(this.fetched)})` : "Refresh")
           .on_click((_e, cx) => this.refresh(cx, true))
           .child(this.loading ? svg("mods/workspace-chrome/spinner.svg").size(13).spin(900) : div().text_size(14).child("↻"))))
-      // How the list is grouped, and what is in it.
-      .child(h_flex().flex_none().px(10).pb(6).gap(8).items_center()
+      // How the list is grouped, the search, and what is in it.
+      .child(h_flex().flex_none().px(10).pb(6).gap(6).items_center()
         .child(this.groupBy(views, view, t))
-        .when(issues.length > 0, el => el.child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(summary))))
+        .child(this.searchField(t)))
+      .when(issues.length > 0, el => el.child(div().flex_none().px(14).pb(6).truncate().text_size(11).text_color(t.dim).child(summary)))
       .when(Boolean(this.error), el => el.child(div().flex_none().mx(10).mb(6).p(8).rounded(6).bg(t.ansi1 + "18").text_size(11).text_color(t.ansi1).whitespace_normal().child(this.error)))
       .child(div().flex_1().min_h(0).relative().border_t(1).border_color(t.border)
         .child(v_flex().id("issues-list").absolute().inset_0().overflow_y_scroll().track_scroll(this.scroll).p(6).gap(2)
