@@ -29,9 +29,10 @@ relations and sub-issues first, and reads labels in the spellings repositories c
   paste into an agent's prompt.
 - In an unfolded card, **Priority** P0–P3 · None sets the issue's priority label and removes its other ones.
   It uses the repository's own label for that level, and offers only the levels the repository has labels for.
-  A repository with no priority labels at all gets all four, made as `priority:P0`–`priority:P3` when first used.
+  In a repository with no priority labels at all it offers all four, and asks before it makes the one you
+  pick (`priority:P0`–`priority:P3`).
   **Edit labels** lists the repository's labels (priority ones left out): click one to add or remove it,
-  type to filter, and Enter or **+ Create "…"** makes a label the repository doesn't have and adds it.
+  type to filter, and Enter or **+ Create "…"** adds a label the repository doesn't have, after asking to create it.
   **Edit** turns the title and body into fields: Save (or ⌘↩, Ctrl+Enter outside macOS) writes them to GitHub, Cancel drops them.
   Save is refused if the issue was changed on GitHub after editing started.
 - **Keyboard:** go to the panel as to a pane (`pane.go`, ⌘⌥→ by default) or click an issue or a group. These keys act only
