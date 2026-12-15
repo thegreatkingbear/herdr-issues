@@ -38,8 +38,8 @@ export const nextCommand = () => new Promise(() => {}), checking = () => false;
 `);
 writeFileSync(join(dir, "kit.mjs"), `
 export class View {}
-const e = globalThis.element;
-export const div = e, svg = e, v_flex = e, h_flex = e, Popover = e(), Scrollbar = e(), TextView = e(), Input = e(), Textarea = e();
+const e = globalThis.element, a = globalThis.app;
+export const div = e, svg = e, v_flex = e, h_flex = e, Popover = e(), Scrollbar = { vertical: () => { a.bars++; return e(); } }, TextView = e(), Input = e(), Textarea = e();
 export const ScrollHandle = { new: e }, InputState = { new: ({ value = "" } = {}) => ({ value: () => value, set_value(v) { value = v; }, on() {}, focus() { app.focus = "search"; }, blur() { this.left = true; }, release() {} }) }, TextareaState = { new: e };
 `);
 const copy = (name, change) => writeFileSync(join(dir, name.replace(/\.js$/, ".mjs")), change(readFileSync(join(mod, name), "utf8")));
@@ -56,7 +56,7 @@ const tree = ({ hidden = false, active = "issues" } = {}) => ({ type: "row", chi
 async function open({ stored = {}, ...state } = {}) {
   localStorage.data.clear();
   for (const [k, v] of Object.entries(stored)) localStorage.setItem(k, JSON.stringify(v));
-  Object.assign(app, { folder: "/a", visible: true, platform: "macos", layout: tree(), refs: "1", issues: [], labels: ["P1"], commands: [], pane: null, copied: undefined, focus: null, ran: [], urls: [] }, state);
+  Object.assign(app, { folder: "/a", visible: true, platform: "macos", layout: tree(), refs: "1", issues: [], labels: ["P1"], commands: [], bars: 0, pane: null, copied: undefined, focus: null, ran: [], urls: [] }, state);
   app.exec = async (cmd, args, { cwd } = {}) => {
     app.ran.push(`${cmd} ${args[0]}`);
     const out = args[0] === "rev-parse" ? cwd : args[0] === "for-each-ref" ? app.refs : args[0] === "repo" ? `me${cwd}`
@@ -373,6 +373,20 @@ for (const platform of ["macos", "windows"]) {
   own.panel.setPriority(own.issue(), 1, own.cx);
   await settle();
   assert.deepEqual([own.writes, own.panel.asking], [["POST repos/me/a/issues/1/labels labels[]=high priority"], null]);
+}
+
+// The scrollbar waits for the second draw: before its first layout the scroll area has no size, which
+// the app reports after a reload of the mod.
+{
+  const { panel, cx } = await open();
+  let notified = 0;
+  cx.notify = () => { notified++; };
+  panel.render(cx);
+  assert.equal(app.bars, 0);
+  await settle();
+  assert.ok(notified >= 1, "a second draw is asked for");
+  panel.render(cx);
+  assert.equal(app.bars, 1);
 }
 
 console.log("PASS panel");
