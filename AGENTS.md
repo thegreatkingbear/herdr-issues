@@ -19,7 +19,7 @@ Herdr 앱용 GitHub 이슈 패널 mod. 사용 설명은 README.md.
 - 라벨은 패널이 묶는 기준을 따른다. 유형 하나(`bug`·`feature`·`performance`·`tech-debt`·`documentation` 등,
   README의 Type 목록), `priority:P0`~`P3` 하나, 해당하는 `area:ui`·`area:data`·`area:install`.
   다른 이슈를 기다리면 GitHub의 "blocked by"로 잇는다. 패널은 특정 저장소의 라벨 체계에 기대지 않는다(#10):
-  라벨 읽기 규칙을 바꿀 때는 `mod/data.js`의 `priorityOf`·`typeOf`·`areaOf`와 테스트를 함께 고친다.
+  라벨 읽기 규칙을 바꿀 때는 `mod/data.js`의 `priorityOf`·`typeOf`·`areaOf`·`isBlockedLabel`과 테스트를 함께 고친다.
 - 브랜치 이름에 이슈 번호를 넣고(`feature/12-short-name`, `fix/12-short-name`), 커밋에 `#N`을 쓰고,
   PR 본문에 `Closes #N`을 쓴다. 병합은 사용자가 요청할 때만 한다.
 - 작업 중 새로 발견한 일은 지금 범위가 아니면 따로 이슈로 남긴다.

@@ -20,7 +20,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Popover, Scrollbar, ScrollHandle, TextView, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { spaces, panes, focused, exec, theme, props, window, layout, nextCommand, checking } from "herdr";
-import { repoOf, fetchIssues, search, grouped, VIEWS, ago, setPriority, editIssue, isPriority, classify, areaOf, typeOf,
+import { repoOf, fetchIssues, search, grouped, VIEWS, ago, setPriority, editIssue, isPriority, isBlocked, classify, areaOf, typeOf,
   priorityLabel, priorityLevels, listLabels, createLabel, addLabel, removeLabel } from "./data.js";
 
 const EVERY = 5 * 60 * 1000;
@@ -575,7 +575,7 @@ export default class Issues extends View {
         .when(i.priority !== null, el => el.child(div().flex_none().mt(1).px(4).rounded(4).text_size(10).font_semibold()
           .text_color(PRIORITY[i.priority]).bg(PRIORITY[i.priority] + "26").child(`P${i.priority}`)))
         .child(div().flex_none().text_color(t.dim).text_size(11.5).mt(1).child(`#${i.number}`))
-        .child(div().flex_1().min_w(0).whitespace_normal().text_color(i.blockedBy.length ? t.muted : t.foreground).child(i.title)))
+        .child(div().flex_1().min_w(0).whitespace_normal().text_color(isBlocked(i) ? t.muted : t.foreground).child(i.title)))
       .when(chips.length > 0, el => el.child(h_flex().flex_wrap().gap(4).children(chips)))
       .child(div().text_size(10.5).text_color(t.dim).child(meta))
       .when(open, el => el.child(this.body(i, t)));
@@ -690,7 +690,7 @@ export default class Issues extends View {
     const view = this.shownView = views.some(v => v.id === this.view) ? this.view : this.start ?? "priority";
     const text = this.query.value().trim(), found = search(issues, text), folded = this.folded();
     const groups = grouped(view, found);
-    const blocked = issues.filter(i => i.blockedBy.length).length;
+    const blocked = issues.filter(isBlocked).length;
     const unranked = issues.filter(i => i.priority === null).length;
     const summary = text ? `${found.length} of ${issues.length} open match` : [`${issues.length} open`, blocked && `${blocked} blocked`, unranked && `${unranked} no priority`].filter(Boolean).join(" · ");
 

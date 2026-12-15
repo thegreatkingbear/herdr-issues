@@ -11,7 +11,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const source = readFileSync(join(here, "../mod/data.js"), "utf8").replace(/^import \{ exec \} from "herdr";$/m, "const exec = null;");
 const copy = join(mkdtempSync(join(tmpdir(), "herdr-issues-")), "data.mjs");
 writeFileSync(copy, source);
-const { grouped, search, sorted, classify, priorityOf, typeOf, areaOf, priorityLabel, priorityLevels } = await import(copy);
+const { grouped, search, sorted, classify, priorityOf, typeOf, areaOf, isBlockedLabel, priorityLabel, priorityLevels } = await import(copy);
 
 // Priority labels in the spellings repositories use, mapped to 0 (most urgent) to 3.
 const priorities = {
@@ -30,6 +30,10 @@ assert.equal(areaOf("area:ui"), "ui");
 assert.equal(areaOf("component/api"), "api");
 assert.equal(areaOf("scope: docs"), "docs");
 assert.equal(areaOf("areas"), null);
+
+for (const name of ["blocked", "Blocked", "blocked: upstream", "blocked/design", "blocked (legal)", "blocked by upstream", "blocked-upstream", "blocked_on_release", "status: blocked",
+  "Status/Blocked", "state:blocked", "S-blocked", "status: blocked: upstream"]) assert.ok(isBlockedLabel(name), name);
+for (const name of ["unblocked", "status: unblocked", "not blocked", "blocker", "priority: blocker", "blocking", "blocked users", "blockedlist", "blocked-only", "area:blocked", "bug"]) assert.ok(!isBlockedLabel(name), name);
 
 // The most urgent of several priority labels wins; a GitHub issue type wins over type labels.
 assert.deepEqual(classify(["P2", "priority: high", "area:ui", "component:ui", "bug"]), { priority: 1, areas: ["ui"], types: ["bug"] });
@@ -60,6 +64,12 @@ const shape = view => grouped(view, issues).map(g => [g.title, g.issues.map(i =>
 assert.deepEqual(shape("priority"), [["P1 · High", [4, 1]], ["P3 · Low", [5]], ["No priority", [3, 2]]]);
 // Flow uses only GitHub's relations: an open sub-issue holds its parent; `needs-decision` means nothing.
 assert.deepEqual(shape("flow"), [["Ready to start", [4, 1, 5]], ["Waiting on sub-issues", [3]], ["Waiting on other issues", [2]]]);
+{
+  // A label marks an issue as blocked only where no open issue does, and goes before open sub-issues.
+  const list = [issue(1, ["blocked: upstream"]), issue(2, ["blocked"], { blockedBy: [{ number: 4 }] }), issue(3, ["S-blocked"], { sub: { total: 2, completed: 1 } }), issue(4, ["unblocked"])];
+  assert.deepEqual(grouped("flow", list).map(g => [g.title, g.issues.map(i => i.number)]),
+    [["Ready to start", [4]], ["Waiting on other issues", [2]], ["Marked as blocked", [3, 1]]]);
+}
 // An issue with two areas shows in both; the prefix is dropped from the title.
 assert.deepEqual(shape("area"), [["raids", [2]], ["ui", [1, 2]], ["No area", [4, 5, 3]]]);
 // Types in the usual order; the issue type "Feature" and the label `type:feature` are one group, titled as first seen.
