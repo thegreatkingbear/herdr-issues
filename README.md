@@ -11,9 +11,10 @@ relations and sub-issues first, and reads labels in the spellings repositories c
 |---|---|
 | Priority | P0 (urgent) to P3 (low), from labels such as `priority:P1`, `P1`, `P1: High`, `priority-2`, `priority: high`, `high priority`, `prio:low` or Kubernetes' `priority/critical-urgent`; levels past 3 (`P4`) count as P3. Issues without one go under "No priority" |
 | Flow | Ready to start · Waiting on sub-issues (open sub-issues) · Waiting on other issues (open blocked-by) |
-| Area | `area:*`, `area/*`, `component:*` and `scope:*` labels. The tab shows only when an open issue has one |
+| Area | `area:*`, `area/*`, `component:*` and `scope:*` labels. Listed only when an open issue has one |
 | Type | The issue's GitHub issue type (Bug, Feature, Task…) when it has one; otherwise `type:*` and `kind/*` labels and the common type labels `bug` · `security` · `performance` · `feature` · `enhancement` · `task` · `refactor` · `tech-debt` · `chore` · `documentation` · `question` |
 
+- Pick the view from **Group by**, with the mouse or with ↑/↓ and Enter once it is open.
 - Order within a group: priority → `release` → bug → blocks the most other issues → most recently updated.
 - Dependencies come from GitHub's built-in "blocked by" relations and sub-issues. Each issue shows
   `waits #N` (must finish first), `→ #N` (issues this one blocks), `parent #N` and `sub 1/3`.
@@ -58,7 +59,7 @@ notice changes in a symlinked mod folder. Run it again after editing `mod/` and 
 ## Layout of the repository
 
 ```
-mod/main.js      the panel: header, view switch, summary, grouped list
+mod/main.js      the panel: header, Group by menu, summary, grouped list
 mod/data.js      gh GraphQL queries, grouping and sorting (no UI)
 mod/mod.json     the Herdr mod manifest (command palette: "GitHub Issues: refresh")
 install.py       the install script
