@@ -28,7 +28,7 @@ export const nextCommand = () => new Promise(() => {}), checking = () => false;
 writeFileSync(join(dir, "kit.mjs"), `
 export class View {}
 const e = globalThis.element;
-export const div = e, svg = e, v_flex = e, h_flex = e, Scrollbar = e(), TextView = e(), Input = e(), Textarea = e();
+export const div = e, svg = e, v_flex = e, h_flex = e, Popover = e(), Scrollbar = e(), TextView = e(), Input = e(), Textarea = e();
 export const ScrollHandle = { new: e }, InputState = { new: e }, TextareaState = { new: e };
 `);
 const copy = (name, change) => writeFileSync(join(dir, name.replace(/\.js$/, ".mjs")), change(readFileSync(join(mod, name), "utf8")));
@@ -51,7 +51,7 @@ async function open(state = {}) {
       : JSON.stringify({ data: { repository: { issues: { pageInfo: { hasNextPage: false }, nodes: [] } } } });
     return { code: 0, stdout: out, stderr: "" };
   };
-  const cx = { notify() {}, open_url(url) { app.urls.push(url); }, stop_propagation() {}, sleep: async () => { await app.sleeping?.(); },
+  const cx = { notify() {}, focus_handle: () => ({}), open_url(url) { app.urls.push(url); }, stop_propagation() {}, sleep: async () => { await app.sleeping?.(); },
     spawn(f) { f(cx); }, timer: { every(_ms, f) { app.tick = () => f(cx); }, after() {} } };
   const panel = new Issues();
   panel.init({}, cx);
@@ -126,6 +126,27 @@ for (const platform of ["macos", "windows"]) {
   assert.deepEqual(p.ran(), [], platform);
   const log = console.log; console.log = () => {};
   try { p.panel.open("docs/usage.md", { open_url() { throw new Error("not an http(s) address"); } }); } finally { console.log = log; }
+}
+
+// The Group by menu: ↑/↓ go around, Enter chooses and closes; other keys, and a closed menu, are left alone.
+{
+  const { panel, cx, draw } = await open();
+  const views = [{ id: "priority" }, { id: "flow" }, { id: "type" }];
+  assert.equal(panel.menuKey("down", views, cx), false, "closed");
+  panel.menu = { at: "priority" };
+  await draw();
+  assert.ok(panel.menuKey("up", views, cx));
+  assert.equal(panel.menu.at, "type");
+  panel.menuKey("down", views, cx); panel.menuKey("down", views, cx);
+  assert.equal(panel.menu.at, "flow");
+  assert.equal(panel.menuKey("x", views, cx), false);
+  assert.equal(panel.view, "priority");
+  assert.ok(panel.menuKey("enter", views, cx));
+  assert.deepEqual([panel.view, panel.menu, localStorage.getItem("view")], ["flow", null, "flow"]);
+  // It was on Area, which the repository no longer has: Enter takes the first view.
+  panel.menu = { at: "area" };
+  panel.menuKey("enter", views, cx);
+  assert.equal(panel.view, "priority");
 }
 
 console.log("PASS panel");

@@ -6,7 +6,7 @@
 //   refresh()   finds the repository (git, then `gh repo view`) and reads its issues (data.js)
 //   due()       on a timer: reads again when the folder changed, every few minutes while shown,
 //               and soon after a commit, merge, pull or push moves the repository's branches
-//   render()    the header, the view switch, a one-line summary and the grouped list
+//   render()    the header, the Group by menu with a one-line summary, and the grouped list
 //
 // Switching projects is instant for a folder seen before: which repository a folder belongs to
 // is remembered (↻ looks it up again), and the last few repositories' issues are kept and shown
@@ -18,7 +18,7 @@
 // among them), and its title and body (data.js).
 
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, Scrollbar, ScrollHandle, TextView, InputState, Input, TextareaState, Textarea } from "gpui-base";
+import { v_flex, h_flex, Popover, Scrollbar, ScrollHandle, TextView, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { spaces, panes, focused, exec, theme, props, window, layout, nextCommand, checking } from "herdr";
 import { repoOf, fetchIssues, grouped, VIEWS, ago, setPriority, editIssue, isPriority, classify, areaOf, typeOf,
   priorityLabel, priorityLevels, listLabels, createLabel, addLabel, removeLabel } from "./data.js";
@@ -93,6 +93,8 @@ export default class Issues extends View {
     this.places = load("places", {});
     this.cache = new Map(load("cache", []));
     this.scroll = ScrollHandle.new();
+    // The Group by menu while it is open: { at }, the view the arrow keys are on.
+    this.menu = null; this.menuFocus = cx.focus_handle();
     if (checking()) return;
     this.due(cx);
     cx.timer.every(20000, cx => this.due(cx));
@@ -222,9 +224,42 @@ export default class Issues extends View {
   }
 
   setView(view, cx) {
-    this.view = view;
+    this.view = view; this.menu = null;
     store("view", view);
     cx.notify();
+  }
+
+  // A key in the open Group by menu: ↑/↓ move, Enter chooses (Escape is the popover's). True when taken.
+  menuKey(key, views, cx) {
+    if (!this.menu) return false;
+    const at = Math.max(0, views.findIndex(v => v.id === this.menu.at)), n = views.length;
+    if (key === "down") this.menu.at = views[(at + 1) % n].id;
+    else if (key === "up") this.menu.at = views[(at + n - 1) % n].id;
+    else if (key === "enter") this.setView(views[at].id, cx);
+    else return false;
+    cx.notify();
+    return true;
+  }
+
+  // "Group by <view>", and the menu of views it opens.
+  groupBy(views, view, t) {
+    const button = h_flex().id("group-by").flex_none().h(24).px(8).gap(5).items_center().rounded(6).text_size(11.5).cursor_pointer()
+      .role("button").accessibility_label(`Group by ${views.find(v => v.id === view).label}`)
+      .bg(this.menu ? t.selected : t.raised).hover(s => s.bg(t.hover))
+      .child(div().text_color(t.muted).child("Group by"))
+      .child(div().font_medium().child(views.find(v => v.id === view).label))
+      .child(svg("mods/workspace-chrome/chevron-down.svg").size(11).text_color(t.dim));
+    const list = v_flex().id("group-by-menu").role("menu").track_focus(this.menuFocus).w(150).mt(4).p(4).rounded(8)
+      .bg(t.popover).border_1().border_color(t.border).shadow_lg().text_color(t.foreground).text_size(12)
+      .on_key_down((e, cx) => { if (this.menuKey(e.key, views, cx)) cx.stop_propagation(); })
+      .children(views.map(v => h_flex().id(`view-${v.id}`).role("menu_item").h(26).px(7).gap(7).items_center().rounded(5).cursor_pointer()
+        .when(this.menu?.at === v.id, el => el.bg(t.selected))
+        .hover(s => s.bg(t.hover)).on_click((_e, cx) => this.setView(v.id, cx))
+        .child(div().flex_1().child(v.label))
+        .when(v.id === view, el => el.child(svg("mods/workspace-chrome/check.svg").size(12).text_color(t.accent)))));
+    return Popover.new("group-by-popover").anchor("top_left").open(Boolean(this.menu)).track_focus(this.menuFocus)
+      .on_open_change((open, cx) => { this.menu = open ? { at: view } : null; cx.notify(); })
+      .trigger(button).content(list);
   }
 
   toggle(group, cx) {
@@ -581,7 +616,7 @@ export default class Issues extends View {
     this.wasShown = shown;
     const t = theme(), bare = props()?.bare === true;
     const issues = this.issues;
-    // The Area tab only for a repository whose open issues have areas; its view falls back to Priority.
+    // Area only for a repository whose open issues have areas; its view falls back to Priority.
     const views = VIEWS.filter(v => v.id !== "area" || issues.some(i => i.areas.length));
     const view = this.shownView = views.some(v => v.id === this.view) ? this.view : "priority";
     const groups = grouped(view, issues);
@@ -614,12 +649,10 @@ export default class Issues extends View {
           .tooltip(this.fetched ? `Refresh (last: ${ago(this.fetched)})` : "Refresh")
           .on_click((_e, cx) => this.refresh(cx, true))
           .child(this.loading ? svg("mods/workspace-chrome/spinner.svg").size(13).spin(900) : div().text_size(14).child("↻"))))
-      // The ways to group.
-      .child(h_flex().flex_none().px(10).pb(6).gap(4).children(views.map(v =>
-        div().id(`view-${v.id}`).flex_1().h(24).flex().items_center().justify_center().rounded(6).text_size(11.5).cursor_pointer()
-          .bg(view === v.id ? t.selected : t.raised).text_color(view === v.id ? t.foreground : t.muted)
-          .hover(s => s.bg(t.hover)).on_click((_e, cx) => this.setView(v.id, cx)).child(v.label))))
-      .when(issues.length > 0, el => el.child(div().flex_none().px(14).pb(6).text_size(11).text_color(t.dim).child(summary)))
+      // How the list is grouped, and what is in it.
+      .child(h_flex().flex_none().px(10).pb(6).gap(8).items_center()
+        .child(this.groupBy(views, view, t))
+        .when(issues.length > 0, el => el.child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(summary))))
       .when(Boolean(this.error), el => el.child(div().flex_none().mx(10).mb(6).p(8).rounded(6).bg(t.ansi1 + "18").text_size(11).text_color(t.ansi1).whitespace_normal().child(this.error)))
       .child(div().flex_1().min_h(0).relative().border_t(1).border_color(t.border)
         .child(v_flex().id("issues-list").absolute().inset_0().overflow_y_scroll().track_scroll(this.scroll).p(6).gap(2)
