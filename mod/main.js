@@ -330,11 +330,13 @@ export default class Issues extends View {
     return out;
   }
 
-  // The row the keys act on, as an element: it holds the keyboard, and only while it does has a border.
-  // (The app draws that by itself: the panel isn't drawn again when the keyboard leaves it.)
-  marked(el, active, t) {
-    el.border_1().border_color("#00000000");
-    return active ? el.track_focus(this.handle).focus(s => s.border_color(t.accent)) : el;
+  // A row in its frame. The frame of the row the keys act on holds the keyboard, and has a border only
+  // while it does (the app draws that by itself: the panel isn't drawn again when the keyboard leaves).
+  // The frame, not the row: Enter and Space on the element that holds the keyboard also count as a
+  // click on it, which folded again what the key had just unfolded.
+  framed(id, row, active, t) {
+    const frame = div().id(`row-${id}`).flex_none().rounded(7).border_1().border_color("#00000000").child(row);
+    return active ? frame.track_focus(this.handle).focus(s => s.border_color(t.accent)) : frame;
   }
 
   // A click on a row: the keys go on from it.
@@ -655,7 +657,7 @@ export default class Issues extends View {
     return [t.ansi1, t.ansi3, t.ansi4, t.dim];
   }
 
-  row(g, i, t, active) {
+  row(g, i, t) {
     const PRIORITY = this.priorityColors(t);
     const chips = [];
     for (const d of i.blockedBy) chips.push(this.chip(`by-${i.number}-${d.number}`, `waits #${d.number}`, t.blocked, t,
@@ -681,7 +683,7 @@ export default class Issues extends View {
     }
     const meta = [ago(i.updated), i.comments ? `${i.comments} comment${i.comments === 1 ? "" : "s"}` : null, i.assignees.length ? i.assignees.join(", ") : null].filter(Boolean).join(" · ");
     const open = this.expanded.has(i.number);
-    return this.marked(v_flex().id(`issue-${i.number}`), active, t).flex_none().px(7).py(5).gap(4).rounded(7).cursor_pointer()
+    return v_flex().id(`issue-${i.number}`).w_full().px(7).py(5).gap(4).rounded(7).cursor_pointer()
       .when(open, el => el.bg(t.raised))
       .when(this.flash === i.number, el => el.bg(t.selected))
       .when(!open, el => el.hover(s => s.bg(t.hover)))
@@ -814,13 +816,13 @@ export default class Issues extends View {
 
     const items = [];
     for (const [k, { g, i }] of rows.entries()) {
-      if (i) { items.push(this.row(g, i, t, k === at)); continue; }
+      if (i) { items.push(this.framed(`${g.id}-${i.number}`, this.row(g, i, t), k === at, t)); continue; }
       const closed = folded.has(`${view}:${g.id}`);
-      items.push(this.marked(h_flex().id(`group-${g.id}`), k === at, t).flex_none().h(26).mt(items.length ? 6 : 0).px(5).gap(6).items_center().rounded(6).cursor_pointer()
+      items.push(this.framed(g.id, h_flex().id(`group-${g.id}`).w_full().h(24).px(5).gap(6).items_center().rounded(6).cursor_pointer()
         .hover(s => s.bg(t.hover)).on_click((_e, cx) => { this.clicked(g); this.toggle(g.id, cx); })
         .child(svg(`mods/workspace-chrome/chevron-${closed ? "right" : "down"}.svg`).size(12).text_color(t.dim))
         .child(div().font_medium().text_size(12).child(g.title))
-        .child(div().text_size(11).text_color(t.dim).child(String(g.issues.length))));
+        .child(div().text_size(11).text_color(t.dim).child(String(g.issues.length))), k === at, t).mt(items.length ? 6 : 0));
     }
 
     const empty = this.error ? null : this.loading && !issues.length ? "Loading issues…" : !issues.length && this.repo ? "No open issues" : issues.length && !found.length ? "No issues match" : null;

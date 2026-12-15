@@ -11,10 +11,20 @@ const mod = join(dirname(fileURLToPath(import.meta.url)), "../mod");
 const dir = mkdtempSync(join(tmpdir(), "herdr-issues-"));
 
 const app = globalThis.app = {};
-const element = globalThis.element = () => new Proxy(function () {}, {
-  get: (_t, k) => k === Symbol.toPrimitive ? () => "" : (..._a) => element(),
-  apply: () => element(),
-});
+// An element notes which of its methods were called (`app.drawn`, one Set an element).
+const element = globalThis.element = () => {
+  const calls = new Set();
+  app.drawn?.push(calls);
+  const el = new Proxy(function () {}, {
+    get: (_t, k) => k === Symbol.toPrimitive ? () => "" : (...a) => {
+      calls.add(k);
+      if (k === "when" && a[0]) a[1](el);
+      return el;
+    },
+    apply: () => element(),
+  });
+  return el;
+};
 globalThis.localStorage = { data: new Map(), getItem(k) { return this.data.get(k) ?? null; }, setItem(k, v) { this.data.set(k, v); } };
 
 writeFileSync(join(dir, "herdr.mjs"), `
@@ -239,6 +249,15 @@ for (const platform of ["macos", "windows"]) {
   cx.stop_propagation = () => { stopped++; };
   const press = (key, more = {}) => panel.listKey({ key, ...more }, cx);
   const here = () => { const r = panel.rows()[panel.at(panel.rows())]; return r.i?.number ?? r.g.id; };
+
+  // Enter and Space also count as a click on the element that holds the keyboard. Were that one that
+  // takes clicks, a key would unfold an issue and the click fold it again.
+  app.drawn = [];
+  await draw();
+  const holding = app.drawn.filter(calls => calls.has("track_focus"));
+  app.drawn = null;
+  assert.ok(holding.length >= 1);
+  assert.ok(!holding.some(calls => calls.has("on_click")), "what holds the keyboard takes no clicks");
 
   press("down"); press("c");
   assert.deepEqual([panel.cursor, app.copied, stopped], [null, undefined, 0], "without the keyboard, every key is left alone");
