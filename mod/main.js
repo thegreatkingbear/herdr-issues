@@ -59,6 +59,8 @@ function location() {
   return { cwd: pane?.cwd || f?.cwd || space?.folder || null, on };
 }
 
+const mac = () => window()?.platform === "macos";
+
 // Is a block showing this mod on screen: nothing hidden around it, and every stack around it on its
 // child? Null when the layout has no block of this mod, so it was opened some other way (a pane, a window).
 function shownInLayout(node, shown = true) {
@@ -394,8 +396,10 @@ export default class Issues extends View {
     });
   }
 
-  open(url) {
-    exec("open", [url]).catch(() => {});
+  // On this computer, whichever machine the repository is on. The app takes only http(s) addresses:
+  // a relative link in an issue's body opens nothing.
+  open(url, cx) {
+    try { cx.open_url(url); } catch (e) { console.log(`issues: couldn't open ${url}: ${e?.message ?? e}`); }
   }
 
   // Scroll to an issue in this view and light it for a moment; one not in the list opens on GitHub.
@@ -403,7 +407,7 @@ export default class Issues extends View {
     const view = this.shownView ?? this.view;
     const groups = grouped(view, this.issues);
     const group = groups.find(g => g.issues.some(i => i.number === number));
-    if (!group) return this.open(`https://github.com/${this.repo}/issues/${number}`);
+    if (!group) return this.open(`https://github.com/${this.repo}/issues/${number}`, cx);
     const k = `${view}:${group.id}`;
     if (this.collapsed.has(k)) { this.collapsed.delete(k); store("collapsed", JSON.stringify([...this.collapsed])); }
     let index = 0;
@@ -507,21 +511,21 @@ export default class Issues extends View {
         ? v_flex().gap(6)
             .child(field("title", Input.new(editing.title)))
             .child(field("body", Textarea.new(editing.body))
-              .on_key_down((e, cx) => { if (e.key === "enter" && e.modifiers?.platform) { this.save(cx); cx.stop_propagation(); } }))
+              .on_key_down((e, cx) => { if (e.key === "enter" && (mac() ? e.modifiers?.platform : e.modifiers?.control)) { this.save(cx); cx.stop_propagation(); } }))
         : i.body
           ? div().text_size(12).whitespace_normal().child(TextView.markdown(`md-${i.number}`, i.body).selectable(true)
-              .on_link_click(url => this.open(url)))
+              .on_link_click((url, cx) => this.open(url, cx)))
           : div().text_size(11.5).text_color(t.dim).child("No description."))
       .when(Boolean(failed), el => el.child(div().p(6).rounded(6).bg(t.ansi1 + "18").text_size(11).text_color(t.ansi1).whitespace_normal().child(failed)))
       .child(editing
         ? h_flex().gap(6).items_center()
             .child(this.chip(`save-${i.number}`, saving === "edit" ? "Saving…" : "Save", t.accent, t,
-              { strong: true, tip: "Save the title and body to GitHub (⌘↩)", click: saving ? null : cx => this.save(cx) }))
+              { strong: true, tip: `Save the title and body to GitHub (${mac() ? "⌘↩" : "Ctrl+Enter"})`, click: saving ? null : cx => this.save(cx) }))
             .child(this.chip(`cancel-${i.number}`, "Cancel", t.muted, t,
               { tip: "Drop the changes", click: saving ? null : cx => { this.stopEditing(); this.failed.delete(i.number); cx.notify(); } }))
         : h_flex().gap(6)
             .child(this.chip(`edit-${i.number}`, "Edit", t.muted, t, { tip: "Edit the title and body", click: cx => this.startEditing(i, cx) }))
-            .child(this.chip(`gh-${i.number}`, "Open on GitHub ↗", t.accent, t, { strong: true, click: () => this.open(i.url) })));
+            .child(this.chip(`gh-${i.number}`, "Open on GitHub ↗", t.accent, t, { strong: true, click: cx => this.open(i.url, cx) })));
   }
 
   // Labels: a button that opens the picker; the issue's labels already show on the card above.

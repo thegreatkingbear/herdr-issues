@@ -116,4 +116,16 @@ for (const [age, reads] of [[0, 0], [6 * 60 * 1000, 1]]) {
   assert.equal(p.panel.repo, "me/a");
 }
 
+// A link goes through the app, not through a program of one system; one the app refuses breaks nothing.
+for (const platform of ["macos", "windows"]) {
+  const p = await open({ platform });
+  p.ran();
+  p.panel.jump(7, p.cx);   // not in the list
+  p.panel.open("https://example.com/", p.cx);
+  assert.deepEqual(app.urls, ["https://github.com/me/a/issues/7", "https://example.com/"], platform);
+  assert.deepEqual(p.ran(), [], platform);
+  const log = console.log; console.log = () => {};
+  try { p.panel.open("docs/usage.md", { open_url() { throw new Error("not an http(s) address"); } }); } finally { console.log = log; }
+}
+
 console.log("PASS panel");

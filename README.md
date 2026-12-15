@@ -25,7 +25,7 @@ relations and sub-issues first, and reads labels in the spellings repositories c
   A repository with no priority labels at all gets all four, made as `priority:P0`–`priority:P3` when first used.
   **Edit labels** lists the repository's labels (priority ones left out): click one to add or remove it,
   type to filter, and Enter or **+ Create "…"** makes a label the repository doesn't have and adds it.
-  **Edit** turns the title and body into fields: Save (or ⌘↩) writes them to GitHub, Cancel drops them.
+  **Edit** turns the title and body into fields: Save (or ⌘↩, Ctrl+Enter outside macOS) writes them to GitHub, Cancel drops them.
   Save is refused if the issue was changed on GitHub after editing started.
 - Labels are free-form on GitHub. The panel only gives meaning to the priority, area and type labels
   above; any other label shows as a chip on the card.
@@ -35,7 +35,7 @@ relations and sub-issues first, and reads labels in the spellings repositories c
 
 ## Requirements
 
-- The Herdr app (`herdr-app`) on macOS. Issues are opened with `open`.
+- The Herdr app (`herdr-app`). Used on macOS; not tried on Windows or Linux yet.
 - A `gh` login (`gh auth status`). For a terminal on a remote machine, that machine's `gh` is used.
 - The Issues button in the tab bar is added to Power Tools' `tabs-names` mod. Without that mod,
   only the `panel-body` slot in the layout is created.
