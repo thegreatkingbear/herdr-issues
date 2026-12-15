@@ -25,7 +25,8 @@ relations and sub-issues first, and reads labels in the spellings repositories c
   `waits #N` (must finish first), `→ #N` (issues this one blocks), `parent #N` and `sub 1/3`.
   Clicking a `#N` chip scrolls to that issue, or opens it on GitHub if it isn't in the list.
 - Clicking an issue unfolds its body (Markdown) under the card, with an "Open on GitHub ↗" button;
-  click the card again to fold it.
+  click the card again to fold it. **Copy for agent** copies the issue's title, description and URL, ready to
+  paste into an agent's prompt.
 - In an unfolded card, **Priority** P0–P3 · None sets the issue's priority label and removes its other ones.
   It uses the repository's own label for that level, and offers only the levels the repository has labels for.
   A repository with no priority labels at all gets all four, made as `priority:P0`–`priority:P3` when first used.

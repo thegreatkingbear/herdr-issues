@@ -312,6 +312,14 @@ export const isBlocked = i => i.blockedBy.length > 0 || i.names.some(isBlockedLa
 
 const hasOpenSubIssues = i => Boolean(i.sub && i.sub.completed < i.sub.total);
 
+// An issue as text for an agent's prompt. Anyone can write an issue on a public repository, and this
+// is pasted into a terminal: control characters go, since an escape sequence could end the paste
+// early and have the rest taken as typed.
+export function forAgent(repo, i) {
+  const clean = s => s.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "");
+  return [`GitHub issue ${repo}#${i.number}: ${clean(i.title)}\n${i.url}`, clean(i.body).trim() || "(No description.)"].join("\n\n");
+}
+
 export function ago(ms) {
   const s = Math.max(0, (Date.now() - ms) / 1000);
   if (s < 60) return "just now";

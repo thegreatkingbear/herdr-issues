@@ -20,7 +20,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Popover, Scrollbar, ScrollHandle, TextView, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { spaces, panes, focused, exec, theme, props, window, layout, nextCommand, checking } from "herdr";
-import { repoOf, fetchIssues, search, grouped, VIEWS, ago, setPriority, editIssue, isPriority, isBlocked, classify, areaOf, typeOf,
+import { repoOf, fetchIssues, search, grouped, VIEWS, forAgent, ago, setPriority, editIssue, isPriority, isBlocked, classify, areaOf, typeOf,
   priorityLabel, priorityLevels, listLabels, createLabel, addLabel, removeLabel } from "./data.js";
 
 const EVERY = 5 * 60 * 1000;
@@ -84,7 +84,7 @@ export default class Issues extends View {
     this.views = load("views", {}); this.view = null; this.start = null;
     try { this.collapsed = new Set(JSON.parse(localStorage.getItem("collapsed") ?? "[]")); } catch { this.collapsed = new Set(); }
     this.issues = []; this.repo = null; this.root = null; this.on = null; this.key = null;
-    this.loading = false; this.error = null; this.fetched = 0; this.flash = null;
+    this.loading = false; this.error = null; this.fetched = 0; this.flash = null; this.copied = null;
     this.expanded = new Set();
     // Writes to GitHub: an issue being saved (number → "priority" | "edit"), the last failure
     // per issue, and the one issue whose title and body are being edited.
@@ -504,6 +504,13 @@ export default class Issues extends View {
     try { cx.open_url(url); } catch (e) { console.log(`issues: couldn't open ${url}: ${e?.message ?? e}`); }
   }
 
+  copyForAgent(i, cx) {
+    cx.write_to_clipboard(forAgent(this.repo, i));
+    const mark = this.copied = { number: i.number };   // its button says so for a moment
+    cx.timer.after(1500, cx => { if (this.copied === mark) { this.copied = null; cx.notify(); } });
+    cx.notify();
+  }
+
   // Scroll to an issue in this view and light it for a moment; one not in the list opens on GitHub.
   // One the search leaves out ends the search.
   jump(number, cx) {
@@ -581,8 +588,8 @@ export default class Issues extends View {
       .when(open, el => el.child(this.body(i, t)));
   }
 
-  // The unfolded part of a card: its priority (click one to set it), the issue's body as
-  // Markdown or the fields that edit it, and a way to open it on GitHub.
+  // The unfolded part of a card: what to do with the issue (copy, edit, open on GitHub), its
+  // priority (click one to set it) and labels, and its body as Markdown or the fields that edit it.
   // Clicks in here don't fold the card, so the text can be selected and its links followed.
   body(i, t) {
     const saving = this.saving.get(i.number), failed = this.failed.get(i.number);
@@ -606,6 +613,12 @@ export default class Issues extends View {
       .child(el.w_full().text_size(12).text_color(t.foreground));
     return v_flex().id(`body-${i.number}`).mt(2).pt(8).gap(8).border_t(1).border_color(t.border).cursor_default()
       .on_click((_e, cx) => cx.stop_propagation())
+      // Above the body, which can be long: in reach as soon as the card unfolds.
+      .when(!editing, el => el.child(h_flex().flex_wrap().gap(6)
+        .child(this.chip(`copy-${i.number}`, this.copied?.number === i.number ? "Copied" : "Copy for agent", t.accent, t,
+          { strong: true, tip: "Copy the title, description and URL, to paste into an agent's prompt", click: cx => this.copyForAgent(i, cx) }))
+        .child(this.chip(`edit-${i.number}`, "Edit", t.muted, t, { tip: "Edit the title and body", click: cx => this.startEditing(i, cx) }))
+        .child(this.chip(`gh-${i.number}`, "Open on GitHub ↗", t.accent, t, { strong: true, click: cx => this.open(i.url, cx) }))))
       .child(h_flex().gap(4).items_center().flex_wrap()
         .child(div().text_size(10.5).text_color(t.dim).mr(2).child("Priority"))
         .children(choices)
@@ -621,15 +634,11 @@ export default class Issues extends View {
               .on_link_click((url, cx) => this.open(url, cx)))
           : div().text_size(11.5).text_color(t.dim).child("No description."))
       .when(Boolean(failed), el => el.child(div().p(6).rounded(6).bg(t.ansi1 + "18").text_size(11).text_color(t.ansi1).whitespace_normal().child(failed)))
-      .child(editing
-        ? h_flex().gap(6).items_center()
-            .child(this.chip(`save-${i.number}`, saving === "edit" ? "Saving…" : "Save", t.accent, t,
-              { strong: true, tip: `Save the title and body to GitHub (${mac() ? "⌘↩" : "Ctrl+Enter"})`, click: saving ? null : cx => this.save(cx) }))
-            .child(this.chip(`cancel-${i.number}`, "Cancel", t.muted, t,
-              { tip: "Drop the changes", click: saving ? null : cx => { this.stopEditing(); this.failed.delete(i.number); cx.notify(); } }))
-        : h_flex().gap(6)
-            .child(this.chip(`edit-${i.number}`, "Edit", t.muted, t, { tip: "Edit the title and body", click: cx => this.startEditing(i, cx) }))
-            .child(this.chip(`gh-${i.number}`, "Open on GitHub ↗", t.accent, t, { strong: true, click: cx => this.open(i.url, cx) })));
+      .when(Boolean(editing), el => el.child(h_flex().gap(6).items_center()
+        .child(this.chip(`save-${i.number}`, saving === "edit" ? "Saving…" : "Save", t.accent, t,
+          { strong: true, tip: `Save the title and body to GitHub (${mac() ? "⌘↩" : "Ctrl+Enter"})`, click: saving ? null : cx => this.save(cx) }))
+        .child(this.chip(`cancel-${i.number}`, "Cancel", t.muted, t,
+          { tip: "Drop the changes", click: saving ? null : cx => { this.stopEditing(); this.failed.delete(i.number); cx.notify(); } }))));
   }
 
   // Labels: a button that opens the picker; the issue's labels already show on the card above.

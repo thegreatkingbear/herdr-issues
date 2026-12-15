@@ -52,8 +52,8 @@ async function open({ stored = {}, ...state } = {}) {
       : JSON.stringify({ data: { repository: { labels: { nodes: (app.labels ?? []).map(name => ({ name })) }, issues: { pageInfo: { hasNextPage: false }, nodes: app.issues ?? [] } } } });
     return { code: 0, stdout: out, stderr: "" };
   };
-  const cx = { notify() {}, focus_handle: () => ({}), open_url(url) { app.urls.push(url); }, stop_propagation() {}, sleep: async () => { await app.sleeping?.(); },
-    spawn(f) { f(cx); }, timer: { every(_ms, f) { app.tick = () => f(cx); }, after() {} } };
+  const cx = { notify() {}, focus_handle: () => ({}), open_url(url) { app.urls.push(url); }, write_to_clipboard(text) { app.copied = text; }, stop_propagation() {}, sleep: async () => { await app.sleeping?.(); },
+    spawn(f) { f(cx); }, timer: { every(_ms, f) { app.tick = () => f(cx); }, after(_ms, f) { app.later = () => f(cx); } } };
   const panel = new Issues();
   panel.init({}, cx);
   await settle();
@@ -212,6 +212,20 @@ for (const platform of ["macos", "windows"]) {
   const { panel, draw } = await open({ labels: [], stored: { places: { [at]: { root: "/a", repo: "me/a", on: null } }, cache: [["me/a", { issues: [], fetched: Date.now() }]] } });
   await draw();
   assert.equal(panel.shownView, "type");
+}
+
+// Copy for agent: the text goes to the clipboard, and the button says so until its own timer, not an earlier one's.
+{
+  const { panel, cx } = await open();
+  const i = { number: 7, title: "Fix it", url: "https://github.com/me/a/issues/7", body: "" };
+  panel.copyForAgent(i, cx);
+  assert.match(app.copied, /^GitHub issue me\/a#7: Fix it\n/);
+  const first = app.later;
+  panel.copyForAgent(i, cx);
+  first();
+  assert.equal(panel.copied?.number, 7);
+  app.later();
+  assert.equal(panel.copied, null);
 }
 
 console.log("PASS panel");

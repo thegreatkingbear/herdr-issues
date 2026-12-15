@@ -11,7 +11,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const source = readFileSync(join(here, "../mod/data.js"), "utf8").replace(/^import \{ exec \} from "herdr";$/m, "const exec = null;");
 const copy = join(mkdtempSync(join(tmpdir(), "herdr-issues-")), "data.mjs");
 writeFileSync(copy, source);
-const { grouped, search, sorted, classify, priorityOf, typeOf, areaOf, isBlockedLabel, priorityLabel, priorityLevels } = await import(copy);
+const { grouped, forAgent, search, sorted, classify, priorityOf, typeOf, areaOf, isBlockedLabel, priorityLabel, priorityLevels } = await import(copy);
 
 // Priority labels in the spellings repositories use, mapped to 0 (most urgent) to 3.
 const priorities = {
@@ -75,6 +75,14 @@ assert.deepEqual(shape("area"), [["raids", [2]], ["ui", [1, 2]], ["No area", [4,
 // Types in the usual order; the issue type "Feature" and the label `type:feature` are one group, titled as first seen.
 assert.deepEqual(shape("type"), [["bug", [1]], ["feature", [4, 2]], ["enhancement", [3]], ["documentation", [5]]]);
 assert.deepEqual(sorted(issues).map(i => i.number), [4, 1, 5, 3, 2]);
+// For an agent: what the issue says, without control characters that a terminal would act on.
+{
+  const i = { number: 7, title: "Fix it", url: "https://github.com/me/a/issues/7", body: "One\r\n\tTwo 한글 👍" };
+  assert.equal(forAgent("me/a", i), "GitHub issue me/a#7: Fix it\nhttps://github.com/me/a/issues/7\n\nOne\n\tTwo 한글 👍");
+  assert.equal(forAgent("me/a", { ...i, body: "" }), "GitHub issue me/a#7: Fix it\nhttps://github.com/me/a/issues/7\n\n(No description.)");
+  assert.ok(!/[\u001b\u009b\u0003]/.test(forAgent("me/a", { ...i, title: "a\u001b[201~b", body: "x\u001b[201~\u0003y\u009b201~" })));
+}
+
 // Search: every word must match, in the title, a label, the issue type, an assignee or the start of the number.
 {
   const mk = (number, title, names, assignees = [], issueType = null) => ({ number, title, names, assignees, issueType });
