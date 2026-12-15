@@ -6,6 +6,7 @@
 //   refresh()   finds the repository (git, then `gh repo view`) and reads its issues (data.js)
 //   due()       on a timer: reads again when the folder changed, every few minutes while shown,
 //               and soon after a commit, merge, pull or push moves the repository's branches
+//   listKey()   the keys of the list, while the panel has the keyboard
 //   render()    the header, the Group by menu and the search field, a one-line summary, and the grouped list
 //
 // Switching projects is instant for a folder seen before: which repository a folder belongs to
@@ -19,7 +20,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Popover, Scrollbar, ScrollHandle, TextView, InputState, Input, TextareaState, Textarea } from "gpui-base";
-import { spaces, panes, focused, exec, theme, props, window, layout, nextCommand, checking } from "herdr";
+import { spaces, panes, focused, exec, theme, props, window, layout, nextCommand, run, checking } from "herdr";
 import { repoOf, fetchIssues, search, grouped, VIEWS, forAgent, ago, setPriority, editIssue, isPriority, isBlocked, classify, areaOf, typeOf,
   priorityLabel, priorityLevels, listLabels, createLabel, addLabel, removeLabel } from "./data.js";
 
@@ -60,6 +61,9 @@ function location() {
   return { cwd: pane?.cwd || f?.cwd || space?.folder || null, on };
 }
 
+// The letter keys of the list, as a Korean keyboard types them.
+const HANGUL = { "ㅊ": "c", "ㅐ": "o", "ㅎ": "g", "ㄱ": "r" };
+
 const mac = () => window()?.platform === "macos";
 
 // Is a block showing this mod on screen: nothing hidden around it, and every stack around it on its
@@ -96,12 +100,16 @@ export default class Issues extends View {
     this.places = load("places", {});
     this.cache = new Map(load("cache", []));
     this.scroll = ScrollHandle.new();
+    // The keyboard: the panel's own handle, and the row the keys act on ({ group, number }, number
+    // null for a group's header). That row tracks the handle, and keys go up from it to the panel.
+    this.handle = cx.focus_handle(); this.cursor = null;
     // The Group by menu while it is open: { at }, the view the arrow keys are on.
     this.menu = null; this.menuFocus = cx.focus_handle();
     // The search field. While it has text every group starts unfolded, and the ones folded
     // meanwhile are kept apart from the saved ones.
     this.query = InputState.new({ placeholder: "Search" }); this.querying = false; this.foldedInSearch = new Set();
     this.query.on("change", (_e, cx) => this.searched(cx));
+    this.query.on("submit", (_e, cx) => this.toList(cx));
     this.query.on("focus", (_e, cx) => { this.querying = true; cx.notify(); });
     this.query.on("blur", (_e, cx) => { this.querying = false; cx.notify(); });
     if (checking()) return;
@@ -111,6 +119,7 @@ export default class Issues extends View {
       for (;;) {
         const command = await nextCommand();
         if (command === "refresh") this.refresh(cx, true);
+        if (command === "focus") { this.handle.focus(); cx.notify(); }
       }
     });
   }
@@ -243,7 +252,8 @@ export default class Issues extends View {
   }
 
   setView(view, cx) {
-    this.view = view; this.menu = null;
+    this.view = view;
+    this.closeMenu(cx);
     if (this.repo) {
       delete this.views[this.repo];
       this.views[this.repo] = view;
@@ -309,6 +319,109 @@ export default class Issues extends View {
         .child(svg("mods/workspace-chrome/x.svg").size(10).text_color(t.muted))));
   }
 
+  // What the list shows, top to bottom: { g } for a group's header and { g, i } for an issue. Their
+  // places are the list's children, so an index here is one to scroll to.
+  rows() {
+    const folded = this.folded(), out = [];
+    for (const g of grouped(this.shownView, search(this.issues, this.query.value()))) {
+      out.push({ g });
+      if (!folded.has(`${this.shownView}:${g.id}`)) for (const i of g.issues) out.push({ g, i });
+    }
+    return out;
+  }
+
+  // The row the keys act on, as an element: it holds the keyboard, and only while it does has a border.
+  // (The app draws that by itself: the panel isn't drawn again when the keyboard leaves it.)
+  marked(el, active, t) {
+    el.border_1().border_color("#00000000");
+    return active ? el.track_focus(this.handle).focus(s => s.border_color(t.accent)) : el;
+  }
+
+  // A click on a row: the keys go on from it.
+  clicked(g, i) {
+    this.cursor = { group: g.id, number: i?.number ?? null };
+    this.handle.focus();
+  }
+
+  // Where the keyboard is among the rows: its own row, else the same issue in another group (after
+  // another view was chosen), else its group's header, else the first row.
+  at(rows) {
+    const c = this.cursor;
+    if (!c) return 0;
+    const own = rows.findIndex(r => r.g.id === c.group && (r.i?.number ?? null) === c.number);
+    if (own >= 0) return own;
+    const same = c.number === null ? -1 : rows.findIndex(r => r.i?.number === c.number);
+    return Math.max(0, same >= 0 ? same : rows.findIndex(r => r.g.id === c.group));
+  }
+
+  moveTo(rows, index) {
+    const r = rows[index];
+    if (!r) return;
+    this.cursor = { group: r.g.id, number: r.i?.number ?? null };
+    this.scroll.scroll_to_item(index);
+  }
+
+  // From the search field to the list: its first issue.
+  toList(cx) {
+    const rows = this.rows();
+    this.handle.focus();
+    this.moveTo(rows, rows.findIndex(r => r.i));
+    cx.notify();
+  }
+
+  // Give the keyboard back to the pane it came from.
+  leave() {
+    const f = focused();
+    if (f?.pane) {
+      run("pane.focus", { pane: f.pane });
+      if (panes().some(p => p.pane === f.pane && p.mod === "file-editor")) run("file-editor.focus");
+    } else if (f?.terminal) run("pane.focus", { terminal: f.terminal });
+  }
+
+  // A key for the list. Only while the panel itself has the keyboard: a text field or the Group by
+  // menu in it keeps its own keys, and one with ⌘, Ctrl or Alt is a shortcut of the app.
+  listKey(e, cx) {
+    const m = e.modifiers ?? {};
+    if (!this.handle.is_focused() || m.platform || m.control || m.alt) return;
+    const key = HANGUL[e.key] ?? e.key, rows = this.rows(), at = this.at(rows), { g, i } = rows[at] ?? {};
+    const folded = g && this.folded().has(`${this.shownView}:${g.id}`), open = i && this.expanded.has(i.number);
+    const moving = ["up", "down", "left", "right", "home", "end"].includes(key);
+    if (e.is_held && !moving) return cx.stop_propagation();   // once a press: no row of browser tabs
+    if (key === "escape") this.leave();
+    else if (key === "/") this.query.focus();
+    else if (key === "g") this.openMenu(cx);
+    else if (key === "r") this.refresh(cx, true);
+    else if (!g) return;
+    else if (key === "up" && at === 0) this.query.focus();
+    else if (key === "up") this.moveTo(rows, at - 1);
+    else if (key === "down") this.moveTo(rows, Math.min(rows.length - 1, this.cursor ? at + 1 : at));
+    else if (key === "home") this.moveTo(rows, 0);
+    else if (key === "end") this.moveTo(rows, rows.length - 1);
+    else if (key === "enter" || key === "space" || (key === "right" && (i ? !open : folded)) || (key === "left" && (i ? open : !folded))) {
+      this.moveTo(rows, at);
+      if (i) this.expand(i.number, cx); else this.toggle(g.id, cx);
+    } else if (key === "left" && i) this.moveTo(rows, rows.findIndex(r => r.g === g));
+    else if (key === "c" && i) this.copyForAgent(i, cx);
+    else if (key === "o" && i) this.open(i.url, cx);
+    else if (!moving) return;
+    cx.stop_propagation();
+    cx.notify();
+  }
+
+  // Open the Group by menu from the keyboard, which goes back to the list once it closes.
+  openMenu(cx) {
+    this.menu = { at: this.shownView, back: true };
+    cx.timer.after(40, () => { if (this.menu) this.menuFocus.focus(); });
+    cx.notify();
+  }
+
+  closeMenu(cx) {
+    const back = this.menu?.back;
+    this.menu = null;
+    if (back) cx.timer.after(40, () => { if (!this.menu) this.handle.focus(); });
+    cx.notify();
+  }
+
   // "Group by <view>", and the menu of views it opens.
   groupBy(views, view, t) {
     const button = h_flex().id("group-by").flex_none().h(24).px(8).gap(5).items_center().rounded(6).text_size(11.5).cursor_pointer()
@@ -326,7 +439,7 @@ export default class Issues extends View {
         .child(div().flex_1().child(v.label))
         .when(v.id === view, el => el.child(svg("mods/workspace-chrome/check.svg").size(12).text_color(t.accent)))));
     return Popover.new("group-by-popover").anchor("top_left").open(Boolean(this.menu)).track_focus(this.menuFocus)
-      .on_open_change((open, cx) => { this.menu = open ? { at: view } : null; cx.notify(); })
+      .on_open_change((open, cx) => { if (!open) return this.closeMenu(cx); this.menu = { at: view }; cx.notify(); })
       .trigger(button).content(list);
   }
 
@@ -504,8 +617,10 @@ export default class Issues extends View {
     try { cx.open_url(url); } catch (e) { console.log(`issues: couldn't open ${url}: ${e?.message ?? e}`); }
   }
 
+  // Copied to be pasted: the keyboard goes back to the pane.
   copyForAgent(i, cx) {
     cx.write_to_clipboard(forAgent(this.repo, i));
+    if (this.handle.is_focused()) this.leave();
     const mark = this.copied = { number: i.number };   // its button says so for a moment
     cx.timer.after(1500, cx => { if (this.copied === mark) { this.copied = null; cx.notify(); } });
     cx.notify();
@@ -516,19 +631,13 @@ export default class Issues extends View {
   jump(number, cx) {
     const view = this.shownView, among = list => list.some(i => i.number === number);
     if (among(this.issues) && !among(search(this.issues, this.query.value()))) this.clearSearch();
-    const groups = grouped(view, search(this.issues, this.query.value()));
-    const group = groups.find(g => g.issues.some(i => i.number === number));
+    const group = grouped(view, search(this.issues, this.query.value())).find(g => g.issues.some(i => i.number === number));
     if (!group) return this.open(`https://github.com/${this.repo}/issues/${number}`, cx);
     const k = `${view}:${group.id}`;
     if (this.folded().has(k)) this.fold(k, false);
-    let index = 0;
-    for (const g of groups) {
-      index++;
-      if (g === group) { index += g.issues.findIndex(i => i.number === number); break; }
-      if (!this.folded().has(`${view}:${g.id}`)) index += g.issues.length;
-    }
+    const rows = this.rows();
+    this.moveTo(rows, rows.findIndex(r => r.i?.number === number));
     this.flash = number;
-    this.scroll.scroll_to_item(index);
     const mark = this.flash;
     cx.timer.after(1800, cx => { if (this.flash === mark) { this.flash = null; cx.notify(); } });
     cx.notify();
@@ -546,7 +655,7 @@ export default class Issues extends View {
     return [t.ansi1, t.ansi3, t.ansi4, t.dim];
   }
 
-  row(i, t) {
+  row(g, i, t, active) {
     const PRIORITY = this.priorityColors(t);
     const chips = [];
     for (const d of i.blockedBy) chips.push(this.chip(`by-${i.number}-${d.number}`, `waits #${d.number}`, t.blocked, t,
@@ -572,11 +681,11 @@ export default class Issues extends View {
     }
     const meta = [ago(i.updated), i.comments ? `${i.comments} comment${i.comments === 1 ? "" : "s"}` : null, i.assignees.length ? i.assignees.join(", ") : null].filter(Boolean).join(" · ");
     const open = this.expanded.has(i.number);
-    return v_flex().id(`issue-${i.number}`).flex_none().px(8).py(6).gap(4).rounded(7).cursor_pointer()
+    return this.marked(v_flex().id(`issue-${i.number}`), active, t).flex_none().px(7).py(5).gap(4).rounded(7).cursor_pointer()
       .when(open, el => el.bg(t.raised))
       .when(this.flash === i.number, el => el.bg(t.selected))
       .when(!open, el => el.hover(s => s.bg(t.hover)))
-      .on_click((_e, cx) => this.expand(i.number, cx))
+      .on_click((_e, cx) => { this.clicked(g, i); this.expand(i.number, cx); })
       .child(h_flex().gap(6).items_start()
         .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).flex_none().mt(3).size(10).text_color(t.dim))
         .when(i.priority !== null, el => el.child(div().flex_none().mt(1).px(4).rounded(4).text_size(10).font_semibold()
@@ -616,9 +725,9 @@ export default class Issues extends View {
       // Above the body, which can be long: in reach as soon as the card unfolds.
       .when(!editing, el => el.child(h_flex().flex_wrap().gap(6)
         .child(this.chip(`copy-${i.number}`, this.copied?.number === i.number ? "Copied" : "Copy for agent", t.accent, t,
-          { strong: true, tip: "Copy the title, description and URL, to paste into an agent's prompt", click: cx => this.copyForAgent(i, cx) }))
+          { strong: true, tip: "Copy the title, description and URL, to paste into an agent's prompt (C)", click: cx => this.copyForAgent(i, cx) }))
         .child(this.chip(`edit-${i.number}`, "Edit", t.muted, t, { tip: "Edit the title and body", click: cx => this.startEditing(i, cx) }))
-        .child(this.chip(`gh-${i.number}`, "Open on GitHub ↗", t.accent, t, { strong: true, click: cx => this.open(i.url, cx) }))))
+        .child(this.chip(`gh-${i.number}`, "Open on GitHub ↗", t.accent, t, { strong: true, tip: "Open in the browser (O)", click: cx => this.open(i.url, cx) }))))
       .child(h_flex().gap(4).items_center().flex_wrap()
         .child(div().text_size(10.5).text_color(t.dim).mr(2).child("Priority"))
         .children(choices)
@@ -698,25 +807,27 @@ export default class Issues extends View {
     const views = VIEWS.filter(v => v.id !== "area" || issues.some(i => i.areas.length));
     const view = this.shownView = views.some(v => v.id === this.view) ? this.view : this.start ?? "priority";
     const text = this.query.value().trim(), found = search(issues, text), folded = this.folded();
-    const groups = grouped(view, found);
+    const rows = this.rows(), at = this.at(rows);
     const blocked = issues.filter(isBlocked).length;
     const unranked = issues.filter(i => i.priority === null).length;
     const summary = text ? `${found.length} of ${issues.length} open match` : [`${issues.length} open`, blocked && `${blocked} blocked`, unranked && `${unranked} no priority`].filter(Boolean).join(" · ");
 
     const items = [];
-    for (const g of groups) {
+    for (const [k, { g, i }] of rows.entries()) {
+      if (i) { items.push(this.row(g, i, t, k === at)); continue; }
       const closed = folded.has(`${view}:${g.id}`);
-      items.push(h_flex().id(`group-${g.id}`).flex_none().h(26).mt(items.length ? 6 : 0).px(6).gap(6).items_center().rounded(6).cursor_pointer()
-        .hover(s => s.bg(t.hover)).on_click((_e, cx) => this.toggle(g.id, cx))
+      items.push(this.marked(h_flex().id(`group-${g.id}`), k === at, t).flex_none().h(26).mt(items.length ? 6 : 0).px(5).gap(6).items_center().rounded(6).cursor_pointer()
+        .hover(s => s.bg(t.hover)).on_click((_e, cx) => { this.clicked(g); this.toggle(g.id, cx); })
         .child(svg(`mods/workspace-chrome/chevron-${closed ? "right" : "down"}.svg`).size(12).text_color(t.dim))
         .child(div().font_medium().text_size(12).child(g.title))
         .child(div().text_size(11).text_color(t.dim).child(String(g.issues.length))));
-      if (!closed) for (const i of g.issues) items.push(this.row(i, t));
     }
 
     const empty = this.error ? null : this.loading && !issues.length ? "Loading issues…" : !issues.length && this.repo ? "No open issues" : issues.length && !found.length ? "No issues match" : null;
 
     return v_flex().id("issues").size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(12.5)
+      .on_key_down((e, cx) => this.listKey(e, cx))
+      .when(!rows.length, el => el.track_focus(this.handle))
       .when(!bare, el => el.rounded(10).bg(t.background).border_1().border_color(t.border))
       // Header: the repository and a refresh button.
       .child(h_flex().h(32).flex_none().px(14).gap(8).items_center()

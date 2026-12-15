@@ -34,6 +34,21 @@ relations and sub-issues first, and reads labels in the spellings repositories c
   type to filter, and Enter or **+ Create "…"** makes a label the repository doesn't have and adds it.
   **Edit** turns the title and body into fields: Save (or ⌘↩, Ctrl+Enter outside macOS) writes them to GitHub, Cancel drops them.
   Save is refused if the issue was changed on GitHub after editing started.
+- **Keyboard:** go to the panel as to a pane (`pane.go`, ⌘⌥→ by default) or click an issue or a group. These keys act only
+  while it has the keyboard, and a border marks the row they act on:
+
+  | Key | |
+  |---|---|
+  | ↑ ↓ Home End | Move between groups and issues; ↑ on the first row goes to the search field |
+  | Enter or Space | Unfold or fold the issue or the group |
+  | → ← | Unfold, fold; ← on a folded issue goes to its group |
+  | `/` | Search; Enter there goes to the first result |
+  | `G` | Group by |
+  | `C` | Copy for agent, and back to the pane to paste it |
+  | `O` | Open on GitHub |
+  | `R` | Refresh |
+  | Escape | Back to the pane |
+
 - Labels are free-form on GitHub. The panel only gives meaning to the priority, area, type and blocked
   labels above; any other label shows as a chip on the card.
 - While shown, the panel reloads every 5 minutes, when you move to another folder, a few seconds after a
