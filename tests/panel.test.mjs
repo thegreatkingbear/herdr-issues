@@ -29,7 +29,7 @@ writeFileSync(join(dir, "kit.mjs"), `
 export class View {}
 const e = globalThis.element;
 export const div = e, svg = e, v_flex = e, h_flex = e, Popover = e(), Scrollbar = e(), TextView = e(), Input = e(), Textarea = e();
-export const ScrollHandle = { new: e }, InputState = { new: e }, TextareaState = { new: e };
+export const ScrollHandle = { new: e }, InputState = { new: ({ value = "" } = {}) => ({ value: () => value, set_value(v) { value = v; }, on() {}, focus() {}, blur() { this.left = true; }, release() {} }) }, TextareaState = { new: e };
 `);
 const copy = (name, change) => writeFileSync(join(dir, name.replace(/\.js$/, ".mjs")), change(readFileSync(join(mod, name), "utf8")));
 copy("data.js", s => s.replace('from "herdr"', 'from "./herdr.mjs"'));
@@ -44,11 +44,11 @@ const tree = ({ hidden = false, active = "issues" } = {}) => ({ type: "row", chi
 // A panel in a fresh window. `ran` lists the programs it ran, `tick` is its timer.
 async function open(state = {}) {
   localStorage.data.clear();
-  Object.assign(app, { folder: "/a", visible: true, platform: "macos", layout: tree(), refs: "1", ran: [], urls: [] }, state);
+  Object.assign(app, { folder: "/a", visible: true, platform: "macos", layout: tree(), refs: "1", issues: [], ran: [], urls: [] }, state);
   app.exec = async (cmd, args, { cwd } = {}) => {
     app.ran.push(`${cmd} ${args[0]}`);
     const out = args[0] === "rev-parse" ? cwd : args[0] === "for-each-ref" ? app.refs : args[0] === "repo" ? `me${cwd}`
-      : JSON.stringify({ data: { repository: { issues: { pageInfo: { hasNextPage: false }, nodes: [] } } } });
+      : JSON.stringify({ data: { repository: { issues: { pageInfo: { hasNextPage: false }, nodes: app.issues ?? [] } } } });
     return { code: 0, stdout: out, stderr: "" };
   };
   const cx = { notify() {}, focus_handle: () => ({}), open_url(url) { app.urls.push(url); }, stop_propagation() {}, sleep: async () => { await app.sleeping?.(); },
@@ -147,6 +147,39 @@ for (const platform of ["macos", "windows"]) {
   panel.menu = { at: "area" };
   panel.menuKey("enter", views, cx);
   assert.equal(panel.view, "priority");
+}
+
+// Searching: folds made meanwhile aren't saved, a link to an issue left out ends the search, Escape
+// clears and then leaves the field, and another repository starts without it.
+{
+  const node = (number, title) => ({ number, title, url: "", body: "", createdAt: "2026-01-01", updatedAt: "2026-01-01", comments: { totalCount: 0 },
+    assignees: { nodes: [] }, labels: { nodes: [] }, blockedBy: { nodes: [] }, blocking: { nodes: [] } });
+  const { panel, cx, draw } = await open({ issues: [node(1, "One"), node(2, "Two")] });
+  const type = text => { panel.query.set_value(text); panel.searched(cx); };
+  await draw();
+  panel.toggle("_none", cx);
+  const saved = localStorage.getItem("collapsed");
+  assert.equal(panel.folded().size, 1);
+  type("one");
+  await draw();
+  assert.equal(panel.folded().size, 0, "a search starts unfolded");
+  panel.toggle("_none", cx);
+  assert.equal(panel.folded().size, 1);
+  assert.equal(localStorage.getItem("collapsed"), saved);
+  panel.jump(1, cx);
+  assert.deepEqual([panel.query.value(), panel.flash], ["one", 1], "an issue in the results keeps the search");
+  panel.jump(2, cx);
+  assert.deepEqual([panel.query.value(), panel.flash, app.urls.length], ["", 2, 0], "one left out ends it");
+  assert.equal(panel.folded().size, 0, "and unfolds its group");
+  type("one");
+  assert.ok(panel.searchKey("escape", cx));
+  assert.deepEqual([panel.query.value(), panel.query.left], ["", undefined]);
+  panel.searchKey("escape", cx);
+  assert.equal(panel.query.left, true);
+  type("one");
+  app.folder = "/b";
+  await draw();
+  assert.deepEqual([panel.repo, panel.query.value()], ["me/b", ""]);
 }
 
 console.log("PASS panel");
