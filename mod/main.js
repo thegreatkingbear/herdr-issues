@@ -28,6 +28,7 @@ const SETTLE = 5 * 1000;       // after branches move, GitHub takes a moment to 
 const FRESH = 60 * 1000;       // a repository read this recently isn't read again on a switch
 const KEEP_REPOS = 6;          // repositories whose issues are kept between switches and restarts
 const KEEP_PLACES = 60;        // folders whose repository is remembered
+const KEEP_VIEWS = 60;         // repositories whose chosen view is remembered
 const KEEP_BYTES = 900 << 10;  // most UTF-8 bytes the kept issues may take (the store refuses a value over 1 MiB)
 
 function load(name, fallback) {
@@ -78,7 +79,9 @@ function shownInLayout(node, shown = true) {
 
 export default class Issues extends View {
   init(_props, cx) {
-    this.view = localStorage.getItem("view") ?? "priority";
+    // Repository → the view chosen for it. `view` is the shown repository's (null: none chosen), and
+    // `start` the one it has until then: Type without priority labels, null before they are known.
+    this.views = load("views", {}); this.view = null; this.start = null;
     try { this.collapsed = new Set(JSON.parse(localStorage.getItem("collapsed") ?? "[]")); } catch { this.collapsed = new Set(); }
     this.issues = []; this.repo = null; this.root = null; this.on = null; this.key = null;
     this.loading = false; this.error = null; this.fetched = 0; this.flash = null;
@@ -89,7 +92,7 @@ export default class Issues extends View {
     // The one card whose label picker is open ({ number, filter: InputState, text }), and each
     // repository's labels once the picker has read them (repo → array, or "loading").
     this.picking = null; this.repoLabels = new Map();
-    // Folder (`{cwd, on}`) → { root, repo }, and repo → { issues, fetched }, most recent last.
+    // Folder (`{cwd, on}`) → { root, repo }, and repo → { issues, fetched, ranked }, most recent last.
     this.places = load("places", {});
     this.cache = new Map(load("cache", []));
     this.scroll = ScrollHandle.new();
@@ -181,10 +184,11 @@ export default class Issues extends View {
           this.remember(key, root, repo, on);
           if (repo !== this.repo) this.show(repo, root, on);
         }
-        const issues = await fetchIssues(repo, root, on), fetched = Date.now();
-        this.keep(repo, issues, fetched);   // kept even if the panel has moved on meanwhile
+        const { issues, ranked } = await fetchIssues(repo, root, on), fetched = Date.now();
+        this.keep(repo, issues, fetched, ranked);   // kept even if the panel has moved on meanwhile
         if (this.ticket !== ticket) return;
         this.issues = issues; this.error = null; this.fetched = fetched;
+        this.startOn(ranked);
       } catch (e) {
         if (this.ticket === ticket) { this.error = String(e?.message ?? e); this.fetched = Date.now(); }
       } finally {
@@ -196,10 +200,19 @@ export default class Issues extends View {
 
   // Switch the panel to a repository, with its kept issues if there are any.
   show(repo, root, on) {
-    if (repo !== this.repo) { this.flash = null; this.expanded.clear(); this.failed.clear(); this.stopEditing(); this.stopPicking(); this.clearSearch(); }
+    if (repo !== this.repo) { this.flash = null; this.expanded.clear(); this.failed.clear(); this.stopEditing(); this.stopPicking(); this.clearSearch(); this.start = null; this.menu = null; }
     const kept = repo ? this.cache.get(repo) : null;
+    this.view = this.views[repo] ?? null;
+    if (kept) this.startOn(kept.ranked);
     this.repo = repo; this.root = root; this.on = on; this.error = null;
-    this.issues = kept?.issues ?? []; this.fetched = kept?.fetched ?? 0;
+    // Kept by a version that didn't note priority labels: shown, and read again at once.
+    this.issues = kept?.issues ?? []; this.fetched = kept?.ranked === undefined ? 0 : kept.fetched;
+  }
+
+  // Settled once per visit to a repository: the view doesn't change under the pointer when a first
+  // priority label is made.
+  startOn(ranked) {
+    if (ranked !== undefined) this.start ??= ranked ? "priority" : "type";
   }
 
   remember(key, root, repo, on) {
@@ -217,9 +230,9 @@ export default class Issues extends View {
   }
 
   // Keep a repository's issues for the next switch; the oldest go when there are too many.
-  keep(repo, issues, fetched) {
+  keep(repo, issues, fetched, ranked = this.cache.get(repo)?.ranked) {
     this.cache.delete(repo);
-    this.cache.set(repo, { issues, fetched });
+    this.cache.set(repo, { issues, fetched, ranked });
     while (this.cache.size > KEEP_REPOS) this.cache.delete(this.cache.keys().next().value);
     let text = JSON.stringify([...this.cache]);
     while (bytes(text) > KEEP_BYTES && this.cache.size > 1) {
@@ -231,7 +244,12 @@ export default class Issues extends View {
 
   setView(view, cx) {
     this.view = view; this.menu = null;
-    store("view", view);
+    if (this.repo) {
+      delete this.views[this.repo];
+      this.views[this.repo] = view;
+      for (const repo of Object.keys(this.views).slice(0, -KEEP_VIEWS)) delete this.views[repo];
+      store("views", JSON.stringify(this.views));
+    }
     cx.notify();
   }
 
@@ -313,7 +331,7 @@ export default class Issues extends View {
   }
 
   toggle(group, cx) {
-    const k = `${this.shownView ?? this.view}:${group}`;
+    const k = `${this.shownView}:${group}`;
     this.fold(k, !this.folded().has(k));
     cx.notify();
   }
@@ -489,7 +507,7 @@ export default class Issues extends View {
   // Scroll to an issue in this view and light it for a moment; one not in the list opens on GitHub.
   // One the search leaves out ends the search.
   jump(number, cx) {
-    const view = this.shownView ?? this.view, among = list => list.some(i => i.number === number);
+    const view = this.shownView, among = list => list.some(i => i.number === number);
     if (among(this.issues) && !among(search(this.issues, this.query.value()))) this.clearSearch();
     const groups = grouped(view, search(this.issues, this.query.value()));
     const group = groups.find(g => g.issues.some(i => i.number === number));
@@ -533,7 +551,7 @@ export default class Issues extends View {
     if (i.sub) chips.push(this.chip(`sub-${i.number}`, `sub ${i.sub.completed}/${i.sub.total}`, i.sub.completed === i.sub.total ? t.done : t.muted, t, { tip: "Sub-issues done/total" }));
     // Labels, priority ones left out (the card shows P0-P3), and the ones the list is grouped by.
     // Area and type labels show without their prefix. A GitHub issue type shows as a plain chip.
-    const view = this.shownView ?? this.view;
+    const view = this.shownView;
     if (i.issueType && view !== "type") chips.push(div().h(18).px(5).flex().items_center().rounded(4).border_1().border_color(t.border)
       .text_size(10.5).text_color(t.muted).child(i.issueType));
     for (const l of i.labels) {
@@ -667,9 +685,9 @@ export default class Issues extends View {
     this.wasShown = shown;
     const t = theme(), bare = props()?.bare === true;
     const issues = this.issues;
-    // Area only for a repository whose open issues have areas; its view falls back to Priority.
+    // Area only for a repository whose open issues have areas; its view falls back to the starting one.
     const views = VIEWS.filter(v => v.id !== "area" || issues.some(i => i.areas.length));
-    const view = this.shownView = views.some(v => v.id === this.view) ? this.view : "priority";
+    const view = this.shownView = views.some(v => v.id === this.view) ? this.view : this.start ?? "priority";
     const text = this.query.value().trim(), found = search(issues, text), folded = this.folded();
     const groups = grouped(view, found);
     const blocked = issues.filter(i => i.blockedBy.length).length;
