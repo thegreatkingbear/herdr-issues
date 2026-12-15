@@ -317,4 +317,62 @@ for (const platform of ["macos", "windows"]) {
   panel.toList(cx);
 }
 
+// A label the repository doesn't have is made only after a yes, for a priority and in the label picker.
+{
+  const node = { number: 1, title: "One", url: "https://x/1", body: "", createdAt: "2026-01-01", updatedAt: "2026-01-01", comments: { totalCount: 0 },
+    assignees: { nodes: [] }, labels: { nodes: [] }, blockedBy: { nodes: [] }, blocking: { nodes: [] } };
+  const start = async labels => {
+    const p = await open({ labels, issues: [node] });
+    const read = app.exec;
+    p.writes = [];
+    app.exec = async (cmd, args, o) => {
+      if (args[0] !== "api" || args[1] === "graphql") return read(cmd, args, o);
+      if (args.includes("-X")) { p.writes.push(args.slice(2, 4).concat(args.filter(a => /^(name|labels\[\])=/.test(a))).join(" ")); return { code: 0, stdout: "", stderr: "" }; }
+      return { code: 0, stdout: args[1].includes("/issues/") ? "[]" : app.labels.map(name => JSON.stringify({ name, color: "000000" })).join("\n"), stderr: "" };
+    };
+    p.issue = () => p.panel.issues[0];
+    return p;
+  };
+  const make = ["POST repos/me/a/labels name=priority:P1", "POST repos/me/a/issues/1/labels labels[]=priority:P1"];
+
+  const { panel, cx, writes, issue, draw } = await start(["bug"]);
+  panel.expand(1, cx);
+  panel.setPriority(issue(), 1, cx);
+  await settle(); await draw();
+  assert.deepEqual([writes, panel.asking?.name, issue().priority, panel.saving.size], [[], "priority:P1", null, 0], "asked, and nothing written");
+  panel.expand(1, cx);
+  assert.equal(panel.asking, null, "folding the card drops the question");
+  panel.setPriority(issue(), 1, cx);
+  await settle();
+  panel.asking.yes(cx);
+  assert.equal(panel.asking, null);
+  await settle();
+  assert.deepEqual(writes.splice(0), make);
+
+  // The picker: Enter or + Create asks; other text, or closing the picker, takes the question back.
+  panel.startPicking(issue(), cx);
+  panel.askLabel(issue(), "later", cx);
+  assert.equal(panel.asking.name, "later");
+  panel.stopPicking();
+  assert.equal(panel.asking, null);
+  panel.askLabel(issue(), "later", cx);
+  await draw();
+  assert.deepEqual(writes, []);
+  panel.asking.yes(cx);
+  await settle();
+  assert.deepEqual(writes.splice(0), ["POST repos/me/a/labels name=later", "POST repos/me/a/issues/1/labels labels[]=later"]);
+
+  // Another repository starts without the question.
+  panel.askLabel(issue(), "later", cx);
+  app.folder = "/b";
+  await draw();
+  assert.equal(panel.asking, null);
+
+  // The repository's own label needs no question.
+  const own = await start(["bug", "high priority"]);
+  own.panel.setPriority(own.issue(), 1, own.cx);
+  await settle();
+  assert.deepEqual([own.writes, own.panel.asking], [["POST repos/me/a/issues/1/labels labels[]=high priority"], null]);
+}
+
 console.log("PASS panel");

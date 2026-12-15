@@ -93,6 +93,9 @@ export default class Issues extends View {
     // Writes to GitHub: an issue being saved (number → "priority" | "edit"), the last failure
     // per issue, and the one issue whose title and body are being edited.
     this.saving = new Map(); this.failed = new Map(); this.editing = null;
+    // A label that isn't in the repository yet is only made after a yes: the question a card shows,
+    // { number, name, why, yes(cx) }.
+    this.asking = null;
     // The one card whose label picker is open ({ number, filter: InputState, text }), and each
     // repository's labels once the picker has read them (repo → array, or "loading").
     this.picking = null; this.repoLabels = new Map();
@@ -209,7 +212,7 @@ export default class Issues extends View {
 
   // Switch the panel to a repository, with its kept issues if there are any.
   show(repo, root, on) {
-    if (repo !== this.repo) { this.flash = null; this.expanded.clear(); this.failed.clear(); this.stopEditing(); this.stopPicking(); this.clearSearch(); this.start = null; this.menu = null; }
+    if (repo !== this.repo) { this.flash = null; this.expanded.clear(); this.failed.clear(); this.stopEditing(); this.stopPicking(); this.asking = null; this.clearSearch(); this.start = null; this.menu = null; }
     const kept = repo ? this.cache.get(repo) : null;
     this.view = this.views[repo] ?? null;
     if (kept) this.startOn(kept.ranked);
@@ -452,7 +455,7 @@ export default class Issues extends View {
   }
 
   expand(number, cx) {
-    if (this.expanded.has(number)) this.expanded.delete(number); else this.expanded.add(number);
+    if (this.expanded.has(number)) { this.expanded.delete(number); this.stopAsking(number); } else this.expanded.add(number);
     if (this.expanded.has(number)) this.loadLabels(cx);   // which priority labels the repository has
     cx.notify();
   }
@@ -475,15 +478,16 @@ export default class Issues extends View {
     this.keep(repo, this.issues, this.fetched);
   }
 
+  // `done` takes what `work` answered; it returns false when nothing was written after all.
   write(number, kind, cx, work, done) {
     if (this.saving.has(number)) return;
+    this.stopAsking(number);
     const repo = this.repo, root = this.root, on = this.on;
     this.saving.set(number, kind); this.failed.delete(number); cx.notify();
     cx.spawn(async cx => {
       try {
         const result = await work(repo, root, on, cx);
-        done(repo, result);
-        this.reread(cx);
+        if (done(repo, result) !== false) this.reread(cx);
       } catch (e) {
         if (repo === this.repo) this.failed.set(number, String(e?.message ?? e));
       } finally {
@@ -493,30 +497,39 @@ export default class Issues extends View {
     });
   }
 
-  setPriority(i, priority, cx) {
+  stopAsking(number) {
+    if (this.asking?.number === number) this.asking = null;
+  }
+
+  setPriority(i, priority, cx, create = false) {
     if (priority === i.priority) return;
-    this.write(i.number, "priority", cx, (repo, root, on) => setPriority(repo, i.number, priority, root, on), (repo, label) =>
+    this.write(i.number, "priority", cx, (repo, root, on) => setPriority(repo, i.number, priority, create, root, on), (repo, label) => {
+      if (label?.missing) {
+        if (repo === this.repo) this.asking = { number: i.number, name: label.missing, why: "It has no priority labels yet.", yes: cx => this.setPriority(i, priority, cx, true) };
+        return false;
+      }
       this.patch(repo, i.number, x => {
         const labels = x.labels.filter(l => !isPriority(l.name));
         if (label) labels.unshift(label);
         return { labels, names: labels.map(l => l.name) };
-      }));
+      });
+    });
   }
 
   // The label picker of a card: the repository's labels (read once per repository), filtered
-  // by what is typed; a click adds or removes one, Enter adds the first match or creates it.
+  // by what is typed; a click adds or removes one, Enter adds the one typed in full or asks to create it.
   startPicking(i, cx) {
     this.stopPicking();
     const filter = InputState.new({ placeholder: "Filter, or a new label name" });
     const picking = this.picking = { number: i.number, filter, text: "", focused: false };
-    filter.on("change", (_e, cx) => { picking.text = filter.value(); cx.notify(); });
+    filter.on("change", (_e, cx) => { picking.text = filter.value(); this.stopAsking(picking.number); cx.notify(); });
     filter.on("focus", (_e, cx) => { picking.focused = true; cx.notify(); });
     filter.on("blur", (_e, cx) => { picking.focused = false; cx.notify(); });
     filter.on("submit", (_e, cx) => {
       const issue = this.issues.find(x => x.number === picking.number);
       const [first] = this.choices(picking);
       if (!issue || !picking.text.trim()) return;
-      if (first?.exact) this.toggleLabel(issue, first.label, cx); else this.newLabel(issue, picking.text.trim(), cx);
+      if (first?.exact) this.toggleLabel(issue, first.label, cx); else this.askLabel(issue, picking.text.trim(), cx);
     });
     this.loadLabels(cx);
     cx.timer.after(40, () => filter.focus());
@@ -525,6 +538,7 @@ export default class Issues extends View {
 
   stopPicking() {
     if (!this.picking) return;
+    this.stopAsking(this.picking.number);
     this.picking.filter.release();
     this.picking = null;
   }
@@ -557,6 +571,12 @@ export default class Issues extends View {
         const labels = has ? x.labels.filter(l => l.name !== label.name) : [...x.labels, { name: label.name, color: label.color }];
         return { labels, names: labels.map(l => l.name) };
       }));
+  }
+
+  askLabel(i, name, cx) {
+    if (this.saving.has(i.number)) return;
+    this.asking = { number: i.number, name, why: null, yes: cx => this.newLabel(i, name, cx) };
+    cx.notify();
   }
 
   newLabel(i, name, cx) {
@@ -735,6 +755,7 @@ export default class Issues extends View {
         .children(choices)
         .when(saving === "priority", el => el.child(svg("mods/workspace-chrome/spinner.svg").ml(2).size(11).text_color(t.dim).spin(900))))
       .child(this.labelRow(i, t, saving))
+      .when(this.asking?.number === i.number, el => el.child(this.question(this.asking, t)))
       .child(editing
         ? v_flex().gap(6)
             .child(field("title", Input.new(editing.title)))
@@ -750,6 +771,15 @@ export default class Issues extends View {
           { strong: true, tip: `Save the title and body to GitHub (${mac() ? "⌘↩" : "Ctrl+Enter"})`, click: saving ? null : cx => this.save(cx) }))
         .child(this.chip(`cancel-${i.number}`, "Cancel", t.muted, t,
           { tip: "Drop the changes", click: saving ? null : cx => { this.stopEditing(); this.failed.delete(i.number); cx.notify(); } }))));
+  }
+
+  // Only a click answers it: the Enter that asked, pressed twice, must not also say yes.
+  question(q, t) {
+    return v_flex().id(`ask-${q.number}`).p(8).gap(6).rounded(6).border_1().border_color(t.accent).bg(t.background).text_size(11.5)
+      .child(div().whitespace_normal().child(`Create the label "${q.name}" in ${this.repo}?${q.why ? ` ${q.why}` : ""}`))
+      .child(h_flex().gap(6)
+        .child(this.chip(`ask-yes-${q.number}`, "Create label", t.accent, t, { strong: true, click: cx => { this.asking = null; q.yes(cx); cx.notify(); } }))
+        .child(this.chip(`ask-no-${q.number}`, "Cancel", t.muted, t, { click: cx => { this.asking = null; cx.notify(); } })));
   }
 
   // Labels: a button that opens the picker; the issue's labels already show on the card above.
@@ -779,7 +809,7 @@ export default class Issues extends View {
     });
     if (typed && Array.isArray(known) && !choices.some(c => c.exact)) {
       chips.push(this.chip(`new-${i.number}`, `+ Create "${typed}"`, t.accent, t,
-        { strong: true, tip: "Create this label in the repository and add it", click: saving ? null : cx => this.newLabel(i, typed, cx) }));
+        { strong: true, tip: "Create this label in the repository and add it (asks first)", click: saving ? null : cx => this.askLabel(i, typed, cx) }));
     }
     return v_flex().gap(6)
       .child(row)

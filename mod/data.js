@@ -174,9 +174,10 @@ export async function removeLabel(repo, number, name, root, on) {
 
 // Make `priority` (0-3, or null for none) the issue's only priority label, and return that
 // label ({ name, color }) or null. It is the repository's own label for the level; only a
-// repository with no priority labels at all gets `priority:P<n>` made. The issue's labels are
-// read from GitHub first, so a label someone added since the panel last read it is kept.
-export async function setPriority(repo, number, priority, root, on) {
+// repository with no priority labels at all gets `priority:P<n>` made, and that only with `create`:
+// without it nothing is written and the answer is { missing: the label's name }. The issue's labels
+// are read from GitHub first, so a label someone added since the panel last read it is kept.
+export async function setPriority(repo, number, priority, create, root, on) {
   const now = JSON.parse(await gh(["api", `repos/${repo}/issues/${number}/labels?per_page=100`, "--jq", "[.[].name]"], root, on));
   let want = null;
   if (priority !== null) {
@@ -185,6 +186,7 @@ export async function setPriority(repo, number, priority, root, on) {
     if (!want && all.some(l => isPriority(l.name))) {
       throw new Error(`This repository has no label for P${priority}. Make one (for example "priority:P${priority}") with Edit labels, then set it again.`);
     }
+    if (!want && !create) return { missing: PRIORITY_LABELS[priority].name };
     want ??= await createLabel(repo, PRIORITY_LABELS[priority], root, on);
     if (!now.includes(want.name)) await addLabel(repo, number, want.name, root, on);
   }
