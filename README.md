@@ -77,7 +77,8 @@ notice changes in a symlinked mod folder. Run it again after editing `mod/` and 
 
 - Layout: defaults to the layout the window is showing now. Pick another with `--layout NAME`.
   Herdr's built-in layouts (`main` and others) are skipped, since the app overwrites them.
-- Tab button: `tabs-names/main.js` is backed up to `main.js.before-issues` before it is changed. If a
+- Tab button: the file it goes in (`tabs-names/panels.js`, or `main.js` in older Power Tools) is backed up
+  to `<file>.before-issues` before it is changed. If a
   Power Tools update removes the button, run the script again. If the spot to patch can't be found,
   nothing is changed and the script says so.
 

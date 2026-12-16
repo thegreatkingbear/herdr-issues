@@ -80,6 +80,14 @@ def add_slot(name):
 
 
 # Each edit: (text that must be there once, its replacement). Applied only when MARK is absent.
+# Newer Power Tools list the toolbar's panels in panels.js: one line adds the button.
+PANELS_EDITS = [
+    ('];\n\nexport function panelTools(',
+     '  // local: the Issues panel (mods/issues) when the layout gives it a slot.\n'
+     f'  {{ id: "issues", mod: "issues", label: "Issues", icon: "{MARK}", width: 70 }},\n'
+     '];\n\nexport function panelTools('),
+]
+# Older ones have the buttons in main.js.
 TABS_EDITS = [
     ('const TOOL_WIDTH = { editor: 71, files: 64, search: 78, git: 54, changes: 86 };',
      'const TOOL_WIDTH = { editor: 71, files: 64, search: 78, git: 54, changes: 86, issues: 70 };'),
@@ -98,7 +106,9 @@ TABS_EDITS = [
 
 
 def patch_tabs():
-    path = HOME / "mods" / "tabs-names" / "main.js"
+    path, edits = HOME / "mods" / "tabs-names" / "panels.js", PANELS_EDITS
+    if not path.exists():
+        path, edits = path.with_name("main.js"), TABS_EDITS
     if not path.exists():
         print("tabs: no mods/tabs-names (Power Tools); open the panel from the layout instead")
         return
@@ -106,17 +116,18 @@ def patch_tabs():
     if MARK in text:
         print("tabs: the Issues button is already there")
         return
-    missing = [old for old, _ in TABS_EDITS if text.count(old) != 1]
+    missing = [old for old, _ in edits if text.count(old) != 1]
     if missing:
         print("tabs: tabs-names changed upstream; these anchors are gone, nothing patched:", file=sys.stderr)
         for old in missing:
             print("  " + old.strip().splitlines()[0][:100], file=sys.stderr)
         return
-    for old, new in TABS_EDITS:
+    for old, new in edits:
         text = text.replace(old, new)
-    shutil.copyfile(path, path.with_name("main.js.before-issues"))
+    backup = path.with_name(f"{path.name}.before-issues")
+    shutil.copyfile(path, backup)
     path.write_text(text)
-    print("tabs: added the Issues button (backup: main.js.before-issues)")
+    print(f"tabs: added the Issues button (backup: {backup.name})")
 
 
 def main():
