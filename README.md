@@ -51,6 +51,8 @@ relations and sub-issues first, and reads labels in the spellings repositories c
   | `R` | Refresh |
   | Escape | Back to the pane |
 
+- Up to 500 open issues are read, the last changed first. With more, the line above the list says so ("500 of 812
+  open"), and the views and the search cover those 500.
 - Labels are free-form on GitHub. The panel only gives meaning to the priority, area, type and blocked
   labels above; any other label shows as a chip on the card.
 - While shown, the panel reloads every 5 minutes, when you move to another folder, a few seconds after a

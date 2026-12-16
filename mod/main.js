@@ -102,6 +102,9 @@ export default class Issues extends View {
     // Folder (`{cwd, on}`) → { root, repo }, and repo → { issues, fetched, ranked }, most recent last.
     this.places = load("places", {});
     this.cache = new Map(load("cache", []));
+    // Reads are numbered as they begin: the last one kept for each repository (`newest`), so that a
+    // slow one never replaces a later one's issues. `owed`: a read was given up out of sight.
+    this.turn = 0; this.newest = new Map(); this.owed = false; this.total = 0;
     this.scroll = ScrollHandle.new(); this.drawn = false;
     // The keyboard: the panel's own handle, and the row the keys act on ({ group, number }, number
     // null for a group's header). That row tracks the handle, and keys go up from it to the panel.
@@ -136,7 +139,7 @@ export default class Issues extends View {
     this.wasShown = this.shown();
     if (!this.wasShown) return;
     if (JSON.stringify(location()) !== this.key) return this.refresh(cx);
-    if (Date.now() - this.fetched > EVERY) this.refresh(cx);
+    if (this.owed || Date.now() - this.fetched > EVERY) this.refresh(cx);
     this.checkRefs(cx);
   }
 
@@ -175,7 +178,12 @@ export default class Issues extends View {
     const place = force ? null : this.places[key];
     if (moved) this.show(place?.repo ?? null, place?.root ?? null, on);
     if (moved && place && Date.now() - this.fetched < FRESH) { this.ticket = null; this.loading = false; cx.notify(); return; }
-    const ticket = this.ticket = {};
+    const ticket = this.ticket = {}, turn = ++this.turn;
+    // Asked before each program: once the panel is out of sight a read goes no further, and is owed
+    // for when it shows again. One asked for by hand is finished.
+    const go = () => force || this.shown();
+    const stop = () => { if (this.ticket === ticket) { this.owed = true; this.wasShown = false; } };
+    this.owed = false;
     this.loading = true; cx.notify();
     cx.spawn(async cx => {
       try {
@@ -188,6 +196,7 @@ export default class Issues extends View {
           // Several folders share a git root: ask `gh` only for a root not seen yet (or on ↻).
           repo = force ? null : Object.values(this.places).find(p => p.root === root && p.on === on)?.repo;
           if (!repo) {
+            if (!go()) return stop();
             const found = await repoOf(root, on);
             if (this.ticket !== ticket) return;
             if (!found.repo) { this.forget(key); this.show(null, root, on); this.error = /no git remotes/i.test(found.error ?? "") ? "This git repository has no remote. Add one with `git remote add origin <url>`, then refresh." : `Couldn't find the GitHub repository${found.error ? `: ${found.error}` : ""}`; return; }
@@ -196,10 +205,14 @@ export default class Issues extends View {
           this.remember(key, root, repo, on);
           if (repo !== this.repo) this.show(repo, root, on);
         }
-        const { issues, ranked } = await fetchIssues(repo, root, on), fetched = Date.now();
-        this.keep(repo, issues, fetched, ranked);   // kept even if the panel has moved on meanwhile
+        if (!go()) return stop();
+        const read = await fetchIssues(repo, root, on, go), fetched = Date.now();
+        if (!read) return stop();
+        const { issues, total, ranked } = read;
+        // Kept even if the panel has moved on meanwhile, but not over what a later read brought.
+        if (turn > (this.newest.get(repo) ?? 0)) { this.newest.set(repo, turn); this.keep(repo, issues, fetched, ranked, total); }
         if (this.ticket !== ticket) return;
-        this.issues = issues; this.error = null; this.fetched = fetched;
+        this.issues = issues; this.total = total; this.error = null; this.fetched = fetched;
         this.startOn(ranked);
       } catch (e) {
         if (this.ticket === ticket) { this.error = String(e?.message ?? e); this.fetched = Date.now(); }
@@ -219,6 +232,7 @@ export default class Issues extends View {
     this.repo = repo; this.root = root; this.on = on; this.error = null;
     // Kept by a version that didn't note priority labels: shown, and read again at once.
     this.issues = kept?.issues ?? []; this.fetched = kept?.ranked === undefined ? 0 : kept.fetched;
+    this.total = kept?.total ?? 0;
   }
 
   // Settled once per visit to a repository: the view doesn't change under the pointer when a first
@@ -242,9 +256,9 @@ export default class Issues extends View {
   }
 
   // Keep a repository's issues for the next switch; the oldest go when there are too many.
-  keep(repo, issues, fetched, ranked = this.cache.get(repo)?.ranked) {
+  keep(repo, issues, fetched, ranked = this.cache.get(repo)?.ranked, total = this.cache.get(repo)?.total) {
     this.cache.delete(repo);
-    this.cache.set(repo, { issues, fetched, ranked });
+    this.cache.set(repo, { issues, fetched, ranked, total });
     while (this.cache.size > KEEP_REPOS) this.cache.delete(this.cache.keys().next().value);
     let text = JSON.stringify([...this.cache]);
     while (bytes(text) > KEEP_BYTES && this.cache.size > 1) {
@@ -475,6 +489,7 @@ export default class Issues extends View {
       const next = { ...i, ...change(i) };
       return { ...next, ...classify(next.names, next.issueType ?? null), updated: Date.now() };
     });
+    this.newest.set(repo, ++this.turn);   // a read begun before this write doesn't know of it
     this.keep(repo, this.issues, this.fetched);
   }
 
@@ -847,7 +862,9 @@ export default class Issues extends View {
     const rows = this.rows(), at = this.at(rows);
     const blocked = issues.filter(isBlocked).length;
     const unranked = issues.filter(i => i.priority === null).length;
-    const summary = text ? `${found.length} of ${issues.length} open match` : [`${issues.length} open`, blocked && `${blocked} blocked`, unranked && `${unranked} no priority`].filter(Boolean).join(" · ");
+    // More are open than were read: say so, in a search too.
+    const all = Math.max(this.total, issues.length), open = all > issues.length ? `${issues.length} of ${all} open` : `${issues.length} open`;
+    const summary = text ? `${found.length} of ${issues.length} ${all > issues.length ? `read match (${all} open)` : "open match"}` : [open, blocked && `${blocked} blocked`, unranked && `${unranked} no priority`].filter(Boolean).join(" · ");
 
     const items = [];
     for (const [k, { g, i }] of rows.entries()) {
