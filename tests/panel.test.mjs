@@ -18,6 +18,7 @@ const element = globalThis.element = () => {
   const el = new Proxy(function () {}, {
     get: (_t, k) => k === Symbol.toPrimitive ? () => "" : (...a) => {
       calls.add(k);
+      if (k === "child" && typeof a[0] === "string") app.texts?.push(a[0]);
       if (k === "when" && a[0]) a[1](el);
       return el;
     },
@@ -56,11 +57,11 @@ const tree = ({ hidden = false, active = "issues" } = {}) => ({ type: "row", chi
 async function open({ stored = {}, ...state } = {}) {
   localStorage.data.clear();
   for (const [k, v] of Object.entries(stored)) localStorage.setItem(k, JSON.stringify(v));
-  Object.assign(app, { folder: "/a", visible: true, platform: "macos", layout: tree(), refs: "1", issues: [], labels: ["P1"], commands: [], bars: 0, pane: null, copied: undefined, focus: null, ran: [], urls: [] }, state);
+  Object.assign(app, { folder: "/a", visible: true, platform: "macos", layout: tree(), refs: "1", issues: [], labels: ["P1"], commands: [], calls: [], texts: null, total: null, more: false, bars: 0, pane: null, copied: undefined, focus: null, ran: [], urls: [] }, state);
   app.exec = async (cmd, args, { cwd } = {}) => {
-    app.ran.push(`${cmd} ${args[0]}`);
+    app.ran.push(`${cmd} ${args[0]}`); app.calls.push(args);
     const out = args[0] === "rev-parse" ? cwd : args[0] === "for-each-ref" ? app.refs : args[0] === "repo" ? `me${cwd}`
-      : JSON.stringify({ data: { repository: { labels: { nodes: (app.labels ?? []).map(name => ({ name })) }, issues: { pageInfo: { hasNextPage: false }, nodes: app.issues ?? [] } } } });
+      : JSON.stringify({ data: { repository: { labels: { nodes: (app.labels ?? []).map(name => ({ name })) }, issues: { totalCount: app.total ?? app.issues.length, pageInfo: { hasNextPage: app.more, endCursor: "next" }, nodes: app.issues } } } });
     return { code: 0, stdout: out, stderr: "" };
   };
   const cx = { notify() {}, focus_handle: () => { const h = { focus() { app.focus = h; }, is_focused: () => app.focus === h }; return h; }, open_url(url) { app.urls.push(url); }, write_to_clipboard(text) { app.copied = text; }, stop_propagation() {}, sleep: async () => { await app.sleeping?.(); },
@@ -387,6 +388,68 @@ for (const platform of ["macos", "windows"]) {
   assert.ok(notified >= 1, "a second draw is asked for");
   panel.render(cx);
   assert.equal(app.bars, 1);
+}
+
+// How a repository's issues are read.
+{
+  const node = number => ({ number, title: `t${number}`, url: "", body: "", createdAt: "2026-01-01", updatedAt: "2026-01-01", comments: { totalCount: 0 },
+    assignees: { nodes: [] }, labels: { nodes: [] }, blockedBy: { nodes: [] }, blocking: { nodes: [] } });
+  // A digits-only name stays text: `gh api -F` would send it as a number, which GitHub refuses.
+  {
+    const p = await open({ folder: "/2048" });
+    const args = app.calls.find(a => a[1] === "graphql");
+    assert.equal(p.panel.repo, "me/2048");
+    assert.equal(args[args.indexOf("name=2048") - 1], "-f");
+    assert.ok(!args.includes("-F"));
+  }
+
+  // More open than are read: the summary says how many, in a search too.
+  {
+    const p = await open({ issues: [node(1), node(2)], labels: ["bug"], total: 812, more: true });
+    assert.equal(p.ran().filter(r => r === "gh api").length, 5, "five pages at most");
+    const says = async () => { app.texts = []; await p.draw(); const t = app.texts; app.texts = null; return t; };
+    assert.ok((await says()).some(t => t.startsWith("10 of 812 open")));
+    p.panel.query.set_value("zzz");
+    assert.ok((await says()).includes("0 of 10 read match (812 open)"));
+  }
+
+  // Out of sight once a read has begun: no other program is started, and it is read when it shows.
+  for (const [at, state] of [["git rev-parse", {}], ["gh repo", {}], ["gh api", { more: true }]]) {
+    const p = await open({ layout: tree({ hidden: true }), ...state });
+    const run = app.exec;
+    app.exec = async (cmd, args, o) => { const r = await run(cmd, args, o); if (`${cmd} ${args[0]}` === at) app.layout = tree({ hidden: true }); return r; };
+    app.layout = tree();
+    await p.draw();
+    const ran = p.ran();
+    assert.equal(ran.at(-1), at, `nothing runs after ${at}`);
+    assert.equal(p.panel.loading, false);
+    app.exec = run; app.layout = tree();
+    await p.draw();
+    assert.ok(p.ran().includes("gh api"), `read once shown, after ${at}`);
+    assert.equal(p.panel.repo, "me/a");
+  }
+
+  // One asked for by hand is finished.
+  {
+    const p = await open({ more: true });
+    p.ran();
+    app.layout = tree({ hidden: true });
+    p.panel.refresh(p.cx, true);
+    await settle();
+    assert.equal(p.ran().filter(r => r === "gh api").length, 5);
+  }
+
+  // A slow read that ends after a later one doesn't take its place, on screen or among the kept.
+  {
+    const p = await open({ issues: [node(1)] });
+    const run = app.exec, waiting = [];
+    app.exec = (cmd, args, o) => args[1] === "graphql" ? new Promise(done => waiting.push(issues => { app.issues = issues; done(run(cmd, args, o)); })) : run(cmd, args, o);
+    p.panel.refresh(p.cx, true); await settle();
+    p.panel.refresh(p.cx, true); await settle();
+    waiting[1]([node(1), node(2)]); await settle();
+    waiting[0]([node(1)]); await settle();
+    assert.deepEqual([p.panel.issues.length, p.panel.cache.get("me/a").issues.length], [2, 2]);
+  }
 }
 
 console.log("PASS panel");

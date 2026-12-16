@@ -17,7 +17,7 @@ const PAGES = 5;
 const QUERY = `query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){
 labels(first:100){nodes{name}}
 issues(first:100,after:$cursor,states:OPEN,orderBy:{field:UPDATED_AT,direction:DESC}){
-pageInfo{hasNextPage endCursor}
+totalCount pageInfo{hasNextPage endCursor}
 nodes{number title url body createdAt updatedAt
 issueType{name}
 comments{totalCount}
@@ -35,25 +35,30 @@ export async function repoOf(root, on) {
   return { repo: view.code === 0 ? view.stdout.trim() || null : null, error: view.code === 0 ? null : (view.stderr || view.stdout).trim() };
 }
 
-// The open issues, and whether the repository has priority labels: among its first 100, also the
-// ones no open issue carries, or on an open issue.
-export async function fetchIssues(repo, root, on) {
+// The open issues (the last changed, at most 500), how many there are in all (`total`), and whether
+// the repository has priority labels (`ranked`): among its first 100, also the ones no open issue
+// carries, or on an open issue. `go()` is asked before each page after the first: once it says no,
+// nothing more is run and the answer is null.
+export async function fetchIssues(repo, root, on, go = () => true) {
   const [owner, name] = repo.split("/");
   const all = [];
-  let cursor = null, ranked = false;
+  let cursor = null, ranked = false, total = 0;
   for (let page = 0; page < PAGES; page++) {
-    const args = ["api", "graphql", "-f", `query=${QUERY}`, "-F", `owner=${owner}`, "-F", `name=${name}`];
-    if (cursor) args.push("-F", `cursor=${cursor}`);
+    if (page && !go()) return null;
+    // `-f`, never `-F`, which sends a repository called `2048` as a number and is refused.
+    const args = ["api", "graphql", "-f", `query=${QUERY}`, "-f", `owner=${owner}`, "-f", `name=${name}`];
+    if (cursor) args.push("-f", `cursor=${cursor}`);
     const r = await exec("gh", args, { cwd: root, on, timeout: TIMEOUT });
     if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim() || `gh exited ${r.code}`);
     const { issues, labels } = JSON.parse(r.stdout)?.data?.repository ?? {};
     if (!issues) throw new Error("GitHub returned no issues");
     all.push(...issues.nodes.map(normalize));
+    total = issues.totalCount;
     ranked ||= Boolean(labels?.nodes.some(l => isPriority(l.name)));
     if (!issues.pageInfo.hasNextPage) break;
     cursor = issues.pageInfo.endCursor;
   }
-  return { issues: all, ranked: ranked || all.some(i => i.priority !== null) };
+  return { issues: all, total, ranked: ranked || all.some(i => i.priority !== null) };
 }
 
 async function gh(args, root, on) {
