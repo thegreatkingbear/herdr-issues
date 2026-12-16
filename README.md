@@ -18,8 +18,9 @@ relations and sub-issues first, and reads labels in the spellings repositories c
   per repository. Until you pick one, a repository starts on Type if it has no priority labels, and on
   Priority otherwise.
 - **Search** narrows every view to the issues that match all the words typed, in the title, the labels, the
-  issue type, the assignees or the start of the number. `#12` is that issue, and `@name` looks at assignees
-  only. Escape or × clears it.
+  issue type, the assignees or the start of the number. `#12` is that issue, or the ones whose
+  number starts with 12 when there is no open issue 12 in the list. `@name` looks at assignees only. Escape or ×
+  clears it.
 - Order within a group: priority → `release` → bug → blocks the most other issues → most recently updated.
 - Dependencies come from GitHub's built-in "blocked by" relations and sub-issues. Each issue shows
   `waits #N` (must finish first), `→ #N` (issues this one blocks), `parent #N` and `sub 1/3`.

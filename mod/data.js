@@ -12,6 +12,8 @@ import { exec } from "herdr";
 const TIMEOUT = 30000;
 const PAGES = 5;
 
+// As many of each as GitHub lets an issue have (10 assignees, 100 labels, 50 issues a relation), so
+// that nothing goes missing unsaid: a blocker left out would make a blocked issue look ready.
 const QUERY = `query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){
 labels(first:100){nodes{name}}
 issues(first:100,after:$cursor,states:OPEN,orderBy:{field:UPDATED_AT,direction:DESC}){
@@ -19,10 +21,10 @@ pageInfo{hasNextPage endCursor}
 nodes{number title url body createdAt updatedAt
 issueType{name}
 comments{totalCount}
-assignees(first:5){nodes{login}}
-labels(first:30){nodes{name color}}
-blockedBy(first:30){nodes{number state title}}
-blocking(first:30){nodes{number state title}}
+assignees(first:10){nodes{login}}
+labels(first:100){nodes{name color}}
+blockedBy(first:50){nodes{number state title}}
+blocking(first:50){nodes{number state title}}
 parent{number title state}
 subIssuesSummary{total completed}
 }}}}`;
