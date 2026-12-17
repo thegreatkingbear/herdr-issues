@@ -225,9 +225,12 @@ export default class Issues extends View {
         const { issues, total, ranked } = read;
         // Kept even if the panel has moved on meanwhile, but not over what a later read brought.
         const from = source(repo, on);
-        if (turn > (this.newest.get(from) ?? 0)) { this.newest.set(from, turn); this.keep(from, issues, fetched, ranked, total); }
-        if (this.ticket !== ticket) return;
-        this.issues = issues; this.total = total; this.error = null; this.fetched = fetched;
+        if (turn <= (this.newest.get(from) ?? 0)) return;
+        this.newest.set(from, turn); this.keep(from, issues, fetched, ranked, total);
+        // Shown whenever its repository is, also when the panel went to another one and came back meanwhile.
+        if (source(this.repo, this.on) !== from) return;
+        this.issues = issues; this.total = total; this.fetched = fetched;
+        if (this.ticket === ticket) this.error = null;   // a later read's error stays
         this.startOn(ranked);
       } catch (e) {
         if (this.ticket === ticket) { this.error = String(e?.message ?? e); this.fetched = Date.now(); }
