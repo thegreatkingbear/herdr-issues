@@ -31,7 +31,7 @@ globalThis.localStorage = { data: new Map(), getItem(k) { return this.data.get(k
 writeFileSync(join(dir, "herdr.mjs"), `
 const a = globalThis.app;
 export const run = (...args) => { a.commands.push(args); };
-export const spaces = () => [{ active: true, folder: a.folder, machine: null }], panes = () => [], focused = () => a.pane ?? null;
+export const spaces = () => [{ active: true, folder: a.folder, machine: a.machine }], panes = () => [], focused = () => a.pane ?? null;
 export const exec = (...args) => a.exec(...args);
 export const theme = () => new Proxy({}, { get: () => "#000000" }), props = () => ({ bare: true });
 export const window = () => ({ visible: a.visible, platform: a.platform }), layout = () => a.layout;
@@ -47,21 +47,29 @@ const copy = (name, change) => writeFileSync(join(dir, name.replace(/\.js$/, ".m
 copy("data.js", s => s.replace('from "herdr"', 'from "./herdr.mjs"'));
 copy("main.js", s => s.replace('from "herdr"', 'from "./herdr.mjs"').replace(/from "gpui-(kit|base)"/g, 'from "./kit.mjs"').replace("./data.js", "./data.mjs"));
 const { default: Issues } = await import(pathToFileURL(join(dir, "main.mjs")));
+const { NONE } = await import(pathToFileURL(join(dir, "data.mjs")));
 
 const settle = async () => { for (let k = 0; k < 5; k++) await new Promise(r => setTimeout(r, 0)); };
 const slot = { id: "issues", type: "block", content: { mod: "issues" } };
 const tree = ({ hidden = false, active = "issues" } = {}) => ({ type: "row", children: [
   { id: "panel", type: "column", hidden, children: [{ id: "panel-body", type: "stack", active, children: [{ id: "files", type: "block" }, slot] }] }] });
 
-// A panel in a fresh window. `ran` lists the programs it ran, `tick` is its timer.
+// An issue as GitHub answers it, and one it waits on, blocks or belongs to, in `me/a` unless said otherwise.
+const node = (number, { names = [], ...more } = {}) => ({ number, title: `t${number}`, url: `https://github.com/me/a/issues/${number}`, body: "", createdAt: "2026-01-01", updatedAt: "2026-01-01",
+  comments: { totalCount: 0 }, assignees: { nodes: [] }, labels: { nodes: names.map(name => ({ name, color: "000000" })) }, blockedBy: { nodes: [] }, blocking: { nodes: [] }, ...more });
+const related = (number, repo = "me/a") => ({ number, state: "OPEN", title: `t${number}`, url: `https://github.com/${repo}/issues/${number}`, repository: { nameWithOwner: repo } });
+const reads = ran => ran.filter(r => r === "gh api").length;
+
+// A panel in a fresh window, whose folder `/a` is the repository `me/a` (on `app.host`), on this computer
+// unless `app.machine` names another. A folder's git root is itself, or what `app.roots` says. `ran` lists the programs it ran, `tick` is its timer.
 async function open({ stored = {}, ...state } = {}) {
   localStorage.data.clear();
   for (const [k, v] of Object.entries(stored)) localStorage.setItem(k, JSON.stringify(v));
-  Object.assign(app, { folder: "/a", visible: true, platform: "macos", layout: tree(), refs: "1", issues: [], labels: ["P1"], commands: [], calls: [], texts: null, total: null, more: false, bars: 0, pane: null, copied: undefined, focus: null, ran: [], urls: [] }, state);
-  app.exec = async (cmd, args, { cwd } = {}) => {
-    app.ran.push(`${cmd} ${args[0]}`); app.calls.push(args);
-    const out = args[0] === "rev-parse" ? cwd : args[0] === "for-each-ref" ? app.refs : args[0] === "repo" ? `me${cwd}`
-      : JSON.stringify({ data: { repository: { labels: { nodes: (app.labels ?? []).map(name => ({ name })) }, issues: { totalCount: app.total ?? app.issues.length, pageInfo: { hasNextPage: app.more, endCursor: "next" }, nodes: app.issues } } } });
+  Object.assign(app, { folder: "/a", machine: null, host: "github.com", roots: {}, repos: {}, sleeping: null, visible: true, platform: "macos", layout: tree(), refs: "1", issues: [], labels: ["P1"], commands: [], calls: [], texts: null, total: null, more: false, bars: 0, pane: null, copied: undefined, focus: null, ran: [], urls: [] }, state);
+  app.exec = async (cmd, args, { cwd, on } = {}) => {
+    app.ran.push(`${cmd} ${args[0]}`); app.calls.push(Object.assign([...args], { cwd, on }));
+    const out = args[0] === "rev-parse" ? app.roots[cwd] ?? cwd : args[0] === "for-each-ref" ? app.refs : args[0] === "repo" ? `https://${app.host}/${app.repos[cwd] ?? `me${cwd}`}`
+      : JSON.stringify({ data: { repository: { nameWithOwner: ["owner=", "name="].map(k => args.find(a => a.startsWith(k))?.slice(k.length)).join("/"), labels: { nodes: (app.labels ?? []).map(name => ({ name })) }, issues: { totalCount: app.total ?? app.issues.length, pageInfo: { hasNextPage: app.more, endCursor: "next" }, nodes: app.issues } } } });
     return { code: 0, stdout: out, stderr: "" };
   };
   const cx = { notify() {}, focus_handle: () => { const h = { focus() { app.focus = h; }, is_focused: () => app.focus === h }; return h; }, open_url(url) { app.urls.push(url); }, write_to_clipboard(text) { app.copied = text; }, stop_propagation() {}, sleep: async () => { await app.sleeping?.(); },
@@ -133,7 +141,7 @@ for (const [age, reads] of [[0, 0], [6 * 60 * 1000, 1]]) {
 for (const platform of ["macos", "windows"]) {
   const p = await open({ platform });
   p.ran();
-  p.panel.jump(7, p.cx);   // not in the list
+  p.panel.jump({ number: 7, url: "https://github.com/me/a/issues/7", elsewhere: null }, p.cx);   // not in the list
   p.panel.open("https://example.com/", p.cx);
   assert.deepEqual(app.urls, ["https://github.com/me/a/issues/7", "https://example.com/"], platform);
   assert.deepEqual(p.ran(), [], platform);
@@ -170,18 +178,18 @@ for (const platform of ["macos", "windows"]) {
   const { panel, cx, draw } = await open({ issues: [node(1, "One"), node(2, "Two")] });
   const type = text => { panel.query.set_value(text); panel.searched(cx); };
   await draw();
-  panel.toggle("_none", cx);
+  panel.toggle(NONE, cx);
   const saved = localStorage.getItem("collapsed");
   assert.equal(panel.folded().size, 1);
   type("one");
   await draw();
   assert.equal(panel.folded().size, 0, "a search starts unfolded");
-  panel.toggle("_none", cx);
+  panel.toggle(NONE, cx);
   assert.equal(panel.folded().size, 1);
   assert.equal(localStorage.getItem("collapsed"), saved);
-  panel.jump(1, cx);
+  panel.jump({ number: 1 }, cx);
   assert.deepEqual([panel.query.value(), panel.flash], ["one", 1], "an issue in the results keeps the search");
-  panel.jump(2, cx);
+  panel.jump({ number: 2 }, cx);
   assert.deepEqual([panel.query.value(), panel.flash, app.urls.length], ["", 2, 0], "one left out ends it");
   assert.equal(panel.folded().size, 0, "and unfolds its group");
   type("one");
@@ -221,7 +229,7 @@ for (const platform of ["macos", "windows"]) {
 // Issues an earlier version kept don't say whether there are priority labels: read again, however new.
 {
   const at = JSON.stringify({ cwd: "/a", on: null });
-  const { panel, draw } = await open({ labels: [], stored: { places: { [at]: { root: "/a", repo: "me/a", on: null } }, cache: [["me/a", { issues: [], fetched: Date.now() }]] } });
+  const { panel, draw } = await open({ labels: [], stored: { places: { [at]: { root: "/a", repo: "me/a", on: null } }, cache: [[JSON.stringify([null, "me/a"]), { issues: [], fetched: Date.now() }]] } });
   await draw();
   assert.equal(panel.shownView, "type");
 }
@@ -268,7 +276,7 @@ for (const platform of ["macos", "windows"]) {
 
   const seen = [];
   for (let k = 0; k < 6; k++) { press("down"); seen.push(here()); }
-  assert.deepEqual(seen, ["bug", 3, "_none", 2, 1, 1]);
+  assert.deepEqual(seen, ["bug", 3, NONE, 2, 1, 1]);
   press("enter");
   assert.ok(panel.expanded.has(1));
   press("right");
@@ -276,9 +284,9 @@ for (const platform of ["macos", "windows"]) {
   press("left");
   assert.ok(!panel.expanded.has(1));
   press("left");
-  assert.equal(here(), "_none");
+  assert.equal(here(), NONE);
   press("left");
-  assert.deepEqual(panel.rows().map(r => r.i?.number ?? r.g.id), ["bug", 3, "_none"]);
+  assert.deepEqual(panel.rows().map(r => r.i?.number ?? r.g.id), ["bug", 3, NONE]);
   press("space"); press("down");
   assert.equal(here(), 2);
 
@@ -286,7 +294,7 @@ for (const platform of ["macos", "windows"]) {
   panel.setView("priority", cx); await draw();
   assert.equal(here(), 2);
   panel.issues = panel.issues.filter(i => i.number !== 2);
-  assert.equal(here(), "_none");
+  assert.equal(here(), NONE);
 
   press("home"); press("down");
   press("o"); press("o", { is_held: true }); press("ㅐ");
@@ -328,8 +336,9 @@ for (const platform of ["macos", "windows"]) {
     p.writes = [];
     app.exec = async (cmd, args, o) => {
       if (args[0] !== "api" || args[1] === "graphql") return read(cmd, args, o);
-      if (args.includes("-X")) { p.writes.push(args.slice(2, 4).concat(args.filter(a => /^(name|labels\[\])=/.test(a))).join(" ")); return { code: 0, stdout: "", stderr: "" }; }
-      return { code: 0, stdout: args[1].includes("/issues/") ? "[]" : app.labels.map(name => JSON.stringify({ name, color: "000000" })).join("\n"), stderr: "" };
+      assert.deepEqual(args.slice(1, 3), ["--hostname", app.host]);
+      if (args.includes("-X")) { p.writes.push(args.slice(4, 6).concat(args.filter(a => /^(name|labels\[\])=/.test(a))).join(" ")); return { code: 0, stdout: "", stderr: "" }; }
+      return { code: 0, stdout: args.some(a => a.includes("/issues/")) ? "[]" : app.labels.map(name => JSON.stringify({ name, color: "000000" })).join("\n"), stderr: "" };
     };
     p.issue = () => p.panel.issues[0];
     return p;
@@ -374,6 +383,14 @@ for (const platform of ["macos", "windows"]) {
   own.panel.setPriority(own.issue(), 1, own.cx);
   await settle();
   assert.deepEqual([own.writes, own.panel.asking], [["POST repos/me/a/issues/1/labels labels[]=high priority"], null]);
+
+  // On another GitHub host, the label is written there (each call's host is checked above).
+  const far = await start(["P1"]);
+  Object.assign(app, { folder: "/b", host: "git.example.com" });
+  await far.draw();
+  far.panel.setPriority(far.issue(), 1, far.cx);
+  await settle();
+  assert.deepEqual([far.panel.repo, far.writes], ["git.example.com/me/b", ["POST repos/me/b/issues/1/labels labels[]=P1"]]);
 }
 
 // The scrollbar waits for the second draw: before its first layout the scroll area has no size, which
@@ -392,8 +409,6 @@ for (const platform of ["macos", "windows"]) {
 
 // How a repository's issues are read.
 {
-  const node = number => ({ number, title: `t${number}`, url: "", body: "", createdAt: "2026-01-01", updatedAt: "2026-01-01", comments: { totalCount: 0 },
-    assignees: { nodes: [] }, labels: { nodes: [] }, blockedBy: { nodes: [] }, blocking: { nodes: [] } });
   // A digits-only name stays text: `gh api -F` would send it as a number, which GitHub refuses.
   {
     const p = await open({ folder: "/2048" });
@@ -414,14 +429,14 @@ for (const platform of ["macos", "windows"]) {
   }
 
   // Out of sight once a read has begun: no other program is started, and it is read when it shows.
+  const steps = ["git rev-parse", "gh repo", "gh api"];
   for (const [at, state] of [["git rev-parse", {}], ["gh repo", {}], ["gh api", { more: true }]]) {
     const p = await open({ layout: tree({ hidden: true }), ...state });
     const run = app.exec;
     app.exec = async (cmd, args, o) => { const r = await run(cmd, args, o); if (`${cmd} ${args[0]}` === at) app.layout = tree({ hidden: true }); return r; };
     app.layout = tree();
     await p.draw();
-    const ran = p.ran();
-    assert.equal(ran.at(-1), at, `nothing runs after ${at}`);
+    assert.deepEqual(p.ran(), steps.slice(0, steps.indexOf(at) + 1), `nothing runs after ${at}`);
     assert.equal(p.panel.loading, false);
     app.exec = run; app.layout = tree();
     await p.draw();
@@ -448,7 +463,101 @@ for (const platform of ["macos", "windows"]) {
     p.panel.refresh(p.cx, true); await settle();
     waiting[1]([node(1), node(2)]); await settle();
     waiting[0]([node(1)]); await settle();
-    assert.deepEqual([p.panel.issues.length, p.panel.cache.get("me/a").issues.length], [2, 2]);
+    assert.deepEqual([p.panel.issues.length, p.panel.kept("me/a", null).issues.length], [2, 2]);
+  }
+
+  // A repository on two machines: what one's gh read is never shown for the other.
+  {
+    const p = await open({ issues: [node(1)] }), numbers = list => list.map(i => i.number);
+    Object.assign(app, { machine: "box", issues: [node(2)] });
+    await p.draw();
+    assert.deepEqual(numbers(p.panel.issues), [2]);
+    // Both folders are known now. Back here its own issues show, and a slow read there stays there.
+    const run = app.exec;
+    let answer;
+    app.exec = (cmd, args, o) => args[1] === "graphql" && o.on === "box" ? new Promise(done => { answer = () => { app.issues = [node(3)]; done(run(cmd, args, o)); }; }) : run(cmd, args, o);
+    p.panel.refresh(p.cx, true); await settle();
+    app.machine = null;
+    await p.draw();
+    assert.deepEqual([p.panel.repo, numbers(p.panel.issues)], ["me/a", [1]]);
+    answer(); await settle();
+    assert.deepEqual([p.panel.issues, p.panel.kept("me/a", null).issues, p.panel.kept("me/a", "box").issues].map(numbers), [[1], [1], [3]]);
+    // Where gh fails, nothing of this computer's stands beside the error.
+    app.machine = "other"; app.exec = async (cmd, args, o) => args[1] === "graphql" ? { code: 1, stdout: "", stderr: "not signed in" } : run(cmd, args, o);
+    await p.draw();
+    assert.deepEqual([p.panel.error, p.panel.issues], ["not signed in", []]);
+  }
+
+  // A repository on another GitHub host is read there, and kept apart from its namesake.
+  {
+    const hosts = () => app.calls.filter(a => a[1] === "graphql").map(a => a[a.indexOf("--hostname") + 1]);
+    const p = await open({ more: true });
+    assert.deepEqual([p.panel.repo, new Set(hosts())], ["me/a", new Set(["github.com"])]);
+    Object.assign(app, { folder: "/b", host: "git.example.com", repos: { "/b": "me/a" }, calls: [], issues: [node(9)] });
+    await p.draw();
+    assert.deepEqual([p.panel.repo, hosts()], ["git.example.com/me/a", Array(5).fill("git.example.com")]);
+    assert.deepEqual(p.panel.kept("me/a", null).issues, []);
+  }
+
+  // An issue of another repository opens there, though one here has its number.
+  {
+    const p = await open({ issues: [node(7), node(8, { parent: related(7, "other/repo"), blockedBy: { nodes: [related(7), related(7, "other/repo")] }, blocking: { nodes: [related(99)] } })] });
+    const i = p.panel.issues.find(x => x.number === 8);
+    app.texts = []; await p.draw();
+    for (const chip of ["waits #7", "waits other/repo#7", "parent other/repo#7", "→ #99"]) assert.ok(app.texts.includes(chip), chip);
+    app.texts = null;
+    for (const d of [i.parent, i.blockedBy[1]]) {
+      p.panel.jump(d, p.cx);
+      assert.deepEqual([app.urls.splice(0), p.panel.flash], [["https://github.com/other/repo/issues/7"], null]);
+    }
+    p.panel.jump(i.blockedBy[0], p.cx);
+    assert.deepEqual([app.urls, p.panel.flash], [[], 7]);
+  }
+
+  // A branch that moved while another project was shown is seen on coming back, once.
+  {
+    const p = await open();
+    await p.tick();
+    app.folder = "/b";
+    await p.draw(); await p.tick();
+    app.refs = "2"; app.folder = "/a"; p.ran();
+    await p.draw();
+    assert.equal(reads(p.ran()), 0, "its issues are a moment old");
+    await p.tick();
+    assert.equal(reads(p.ran()), 1, "but its branches have moved");
+    await p.tick();
+    assert.equal(reads(p.ran()), 0);
+    // Left while the move settles: found again, too.
+    app.refs = "3"; app.sleeping = () => { app.folder = "/b"; };
+    await p.tick();
+    app.sleeping = null;
+    await p.draw(); await p.tick(); p.ran();
+    app.folder = "/a";
+    await p.draw(); await p.tick();
+    assert.equal(reads(p.ran()), 1);
+  }
+
+  // A folder that became a checkout of its own is watched there after a refresh; the view and the search stay.
+  {
+    const p = await open({ folder: "/a/sub", roots: { "/a/sub": "/a" }, repos: { "/a": "me/a", "/a/sub": "me/a" } });
+    p.panel.setView("flow", p.cx); p.panel.query.set_value("t");
+    assert.equal(p.panel.root, "/a");
+    app.roots = {};
+    p.panel.refresh(p.cx, true); await settle();
+    app.calls = [];
+    await p.tick();
+    assert.equal(app.calls.find(a => a[0] === "for-each-ref").cwd, "/a/sub");
+    assert.deepEqual([p.panel.root, p.panel.view, p.panel.query.value()], ["/a/sub", "flow", "t"]);
+  }
+
+  // A label called `_none` has a group of its own.
+  {
+    const { panel, cx, draw } = await open({ issues: [node(1, { names: ["area:_none"] }), node(2, { names: ["area:ui"] }), node(3)] });
+    panel.setView("area", cx); await draw();
+    const groups = () => panel.rows().filter(r => !r.i).map(r => r.g);
+    assert.deepEqual(groups().map(g => g.title), ["_none", "ui", "No area"]);
+    panel.toggle(groups()[0].id, cx);
+    assert.deepEqual(panel.rows().filter(r => r.i).map(r => r.i.number), [2, 3]);
   }
 }
 

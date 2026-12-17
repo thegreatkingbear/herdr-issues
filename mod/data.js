@@ -10,11 +10,14 @@
 import { exec } from "herdr";
 
 const TIMEOUT = 30000;
+const HOST = "github.com";
 const PAGES = 5;
 
 // As many of each as GitHub lets an issue have (10 assignees, 100 labels, 50 issues a relation), so
 // that nothing goes missing unsaid: a blocker left out would make a blocked issue look ready.
+// A related issue can be another repository's, so each says which one it is in.
 const QUERY = `query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){
+nameWithOwner
 labels(first:100){nodes{name}}
 issues(first:100,after:$cursor,states:OPEN,orderBy:{field:UPDATED_AT,direction:DESC}){
 totalCount pageInfo{hasNextPage endCursor}
@@ -23,16 +26,18 @@ issueType{name}
 comments{totalCount}
 assignees(first:10){nodes{login}}
 labels(first:100){nodes{name color}}
-blockedBy(first:50){nodes{number state title}}
-blocking(first:50){nodes{number state title}}
-parent{number title state}
+blockedBy(first:50){nodes{number state title url repository{nameWithOwner}}}
+blocking(first:50){nodes{number state title url repository{nameWithOwner}}}
+parent{number title state url repository{nameWithOwner}}
 subIssuesSummary{total completed}
 }}}}`;
 
-// The GitHub repository of a git root: `owner/name`, or null (with gh's error) when it is not on GitHub.
+// The GitHub repository of a git root: `owner/name`, with the host before it when that isn't github.com
+// (`git.example.com/owner/name`, as `gh` writes it), or null (with gh's error) when it is not on GitHub.
 export async function repoOf(root, on) {
-  const view = await exec("gh", ["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"], { cwd: root, on, timeout: TIMEOUT });
-  return { repo: view.code === 0 ? view.stdout.trim() || null : null, error: view.code === 0 ? null : (view.stderr || view.stdout).trim() };
+  const view = await exec("gh", ["repo", "view", "--json", "url", "-q", ".url"], { cwd: root, on, timeout: TIMEOUT });
+  const [, host, repo] = /^https?:\/\/([^/]+)\/([^/]+\/[^/]+?)\/?$/.exec(view.stdout.trim()) ?? [];
+  return { repo: view.code === 0 && repo ? (host === HOST ? repo : `${host}/${repo}`) : null, error: view.code === 0 ? null : (view.stderr || view.stdout).trim() };
 }
 
 // The open issues (the last changed, at most 500), how many there are in all (`total`), and whether
@@ -40,19 +45,19 @@ export async function repoOf(root, on) {
 // carries, or on an open issue. `go()` is asked before each page after the first: once it says no,
 // nothing more is run and the answer is null.
 export async function fetchIssues(repo, root, on, go = () => true) {
-  const [owner, name] = repo.split("/");
+  const { owner, name, host } = parts(repo);
   const all = [];
   let cursor = null, ranked = false, total = 0;
   for (let page = 0; page < PAGES; page++) {
     if (page && !go()) return null;
     // `-f`, never `-F`, which sends a repository called `2048` as a number and is refused.
-    const args = ["api", "graphql", "-f", `query=${QUERY}`, "-f", `owner=${owner}`, "-f", `name=${name}`];
+    const args = ["api", "graphql", "--hostname", host, "-f", `query=${QUERY}`, "-f", `owner=${owner}`, "-f", `name=${name}`];
     if (cursor) args.push("-f", `cursor=${cursor}`);
     const r = await exec("gh", args, { cwd: root, on, timeout: TIMEOUT });
     if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim() || `gh exited ${r.code}`);
-    const { issues, labels } = JSON.parse(r.stdout)?.data?.repository ?? {};
+    const { issues, labels, nameWithOwner } = JSON.parse(r.stdout)?.data?.repository ?? {};
     if (!issues) throw new Error("GitHub returned no issues");
-    all.push(...issues.nodes.map(normalize));
+    all.push(...issues.nodes.map(n => normalize(n, nameWithOwner)));
     total = issues.totalCount;
     ranked ||= Boolean(labels?.nodes.some(l => isPriority(l.name)));
     if (!issues.pageInfo.hasNextPage) break;
@@ -60,6 +65,16 @@ export async function fetchIssues(repo, root, on, go = () => true) {
   }
   return { issues: all, total, ranked: ranked || all.some(i => i.priority !== null) };
 }
+
+// A repository as repoOf() writes it, for `gh api`: its host, and what its REST addresses start with.
+// The host is always named: without it `gh api` asks its default one, whatever the checkout's is.
+function parts(repo) {
+  const [name, owner, host = HOST] = repo.split("/").reverse();
+  return { owner, name, host, base: `repos/${owner}/${name}` };
+}
+
+// `gh api` on the host of `repo`.
+const api = (repo, args, root, on) => gh(["api", "--hostname", parts(repo).host, ...args], root, on);
 
 async function gh(args, root, on) {
   const r = await exec("gh", args, { cwd: root, on, timeout: TIMEOUT });
@@ -158,7 +173,7 @@ export function priorityLevels(labels) {
 
 // Every label of a repository: [{ name, color: "#rrggbb", description }].
 export async function listLabels(repo, root, on) {
-  const out = await gh(["api", "--paginate", `repos/${repo}/labels?per_page=100`, "--jq", ".[] | {name, color, description}"], root, on);
+  const out = await api(repo, ["--paginate", `${parts(repo).base}/labels?per_page=100`, "--jq", ".[] | {name, color, description}"], root, on);
   return out.split("\n").filter(Boolean).map(line => JSON.parse(line)).map(l => ({ ...l, color: `#${l.color}` }));
 }
 
@@ -167,16 +182,16 @@ const NEW_COLORS = ["0e8a16", "1d76db", "5319e7", "b60205", "d93f0b", "fbca04", 
 
 export async function createLabel(repo, { name, color, description = "" }, root, on) {
   color ??= NEW_COLORS[[...name].reduce((h, c) => (h * 31 + c.codePointAt(0)) >>> 0, 7) % NEW_COLORS.length];
-  await gh(["api", "-X", "POST", `repos/${repo}/labels`, "-f", `name=${name}`, "-f", `color=${color}`, "-f", `description=${description}`], root, on);
+  await api(repo, ["-X", "POST", `${parts(repo).base}/labels`, "-f", `name=${name}`, "-f", `color=${color}`, "-f", `description=${description}`], root, on);
   return { name, color: `#${color}`, description };
 }
 
 export async function addLabel(repo, number, name, root, on) {
-  await gh(["api", "-X", "POST", `repos/${repo}/issues/${number}/labels`, "-f", `labels[]=${name}`], root, on);
+  await api(repo, ["-X", "POST", `${parts(repo).base}/issues/${number}/labels`, "-f", `labels[]=${name}`], root, on);
 }
 
 export async function removeLabel(repo, number, name, root, on) {
-  await gh(["api", "-X", "DELETE", `repos/${repo}/issues/${number}/labels/${encodeURIComponent(name)}`], root, on);
+  await api(repo, ["-X", "DELETE", `${parts(repo).base}/issues/${number}/labels/${encodeURIComponent(name)}`], root, on);
 }
 
 // Make `priority` (0-3, or null for none) the issue's only priority label, and return that
@@ -185,7 +200,7 @@ export async function removeLabel(repo, number, name, root, on) {
 // without it nothing is written and the answer is { missing: the label's name }. The issue's labels
 // are read from GitHub first, so a label someone added since the panel last read it is kept.
 export async function setPriority(repo, number, priority, create, root, on) {
-  const now = JSON.parse(await gh(["api", `repos/${repo}/issues/${number}/labels?per_page=100`, "--jq", "[.[].name]"], root, on));
+  const now = JSON.parse(await api(repo, [`${parts(repo).base}/issues/${number}/labels?per_page=100`, "--jq", "[.[].name]"], root, on));
   let want = null;
   if (priority !== null) {
     const all = await listLabels(repo, root, on);
@@ -206,14 +221,16 @@ const sameText = (a, b) => (a ?? "").replace(/\r\n/g, "\n").trim() === (b ?? "")
 // Change an issue's title and body. `base` is what they were when editing started: if GitHub
 // has something else now, someone changed it meanwhile and nothing is written.
 export async function editIssue(repo, number, { title, body }, base, root, on) {
-  const now = JSON.parse(await gh(["api", `repos/${repo}/issues/${number}`, "--jq", "{title, body}"], root, on));
+  const now = JSON.parse(await api(repo, [`${parts(repo).base}/issues/${number}`, "--jq", "{title, body}"], root, on));
   if (!sameText(now.title, base.title) || !sameText(now.body, base.body)) {
     throw new Error("This issue was changed on GitHub after you started editing. Copy your text, cancel, refresh, and edit again.");
   }
-  await gh(["api", "-X", "PATCH", `repos/${repo}/issues/${number}`, "-f", `title=${title}`, "-f", `body=${body}`], root, on);
+  await api(repo, ["-X", "PATCH", `${parts(repo).base}/issues/${number}`, "-f", `title=${title}`, "-f", `body=${body}`], root, on);
 }
 
-function normalize(n) {
+// `own` is the repository the issues are in, as GitHub names it now (it may have been renamed).
+function normalize(n, own) {
+  const open = list => list.nodes.filter(d => d.state === "OPEN").map(d => related(d, own));
   const labels = n.labels.nodes.map(l => ({ name: l.name, color: `#${l.color}` }));
   const names = labels.map(l => l.name);
   const issueType = n.issueType?.name ?? null;
@@ -230,12 +247,18 @@ function normalize(n) {
     names,
     issueType,
     ...classify(names, issueType),
-    blockedBy: n.blockedBy.nodes.filter(d => d.state === "OPEN"),
+    blockedBy: open(n.blockedBy),
     blockedByDone: n.blockedBy.nodes.filter(d => d.state !== "OPEN").length,
-    blocking: n.blocking.nodes.filter(d => d.state === "OPEN"),
-    parent: n.parent,
+    blocking: open(n.blocking),
+    parent: n.parent && related(n.parent, own),
     sub: n.subIssuesSummary?.total ? n.subIssuesSummary : null,
   };
+}
+
+// An issue another one names: { number, title, url, elsewhere }, `elsewhere` its repository when that is
+// not this one, where the number would be some other issue's.
+function related({ number, title, url, repository }, own) {
+  return { number, title, url, elsewhere: repository.nameWithOwner === own ? null : repository.nameWithOwner };
 }
 
 // Release work and things that are broken go first, then what holds up the most other work.
@@ -273,11 +296,14 @@ export const VIEWS = [
   { id: "type", label: "Type" },
 ];
 
+// The group of what has no priority, area or type. Labels make lowercase ids, so none can make this one.
+export const NONE = "NONE";
+
 // Groups for a view: [{ id, title, hint?, issues }], empty groups left out.
 export function grouped(view, issues) {
   const by = (keys, pick, title, rest) => {
     const groups = keys.map(k => ({ id: k, title: title(k), issues: [] }));
-    const other = { id: "_none", title: rest, issues: [] };
+    const other = { id: NONE, title: rest, issues: [] };
     for (const i of issues) {
       const ks = pick(i);
       if (!ks.length) other.issues.push(i);
