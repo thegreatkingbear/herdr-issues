@@ -40,6 +40,12 @@ export async function repoOf(root, on) {
   return { repo: view.code === 0 && repo ? (host === HOST ? repo : `${host}/${repo}`) : null, error: view.code === 0 ? null : (view.stderr || view.stdout).trim() };
 }
 
+// Does gh's error say that its login can't see the repository (any more), or that it has none? Not when
+// GitHub is out of reach or the rate limit is used up: that passes, and says nothing about access.
+export function isDenied(error) {
+  return !/rate limit/i.test(error) && /could not resolve to a repository|bad credentials|http 40[13]\b|gh auth login|saml enforcement|not accessible by/i.test(error);
+}
+
 // The open issues (the last changed, at most 500), how many there are in all (`total`), and whether
 // the repository has priority labels (`ranked`): among its first 100, also the ones no open issue
 // carries, or on an open issue. `go()` is asked before each page after the first: once it says no,

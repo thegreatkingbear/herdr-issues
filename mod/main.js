@@ -21,7 +21,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Popover, Scrollbar, ScrollHandle, TextView, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { spaces, panes, focused, exec, theme, props, window, layout, nextCommand, run, checking } from "herdr";
-import { repoOf, fetchIssues, search, grouped, VIEWS, forAgent, ago, setPriority, editIssue, isPriority, isBlocked, classify, areaOf, typeOf,
+import { repoOf, fetchIssues, isDenied, search, grouped, VIEWS, forAgent, ago, setPriority, editIssue, isPriority, isBlocked, classify, areaOf, typeOf,
   priorityLabel, priorityLevels, listLabels, createLabel, addLabel, removeLabel } from "./data.js";
 
 const EVERY = 5 * 60 * 1000;
@@ -199,8 +199,8 @@ export default class Issues extends View {
     this.owed = false;
     this.loading = true; cx.notify();
     cx.spawn(async cx => {
+      let root = place?.root, repo = place?.repo;
       try {
-        let root = place?.root, repo = place?.repo;
         if (!repo) {
           const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd, on });
           if (this.ticket !== ticket) return;
@@ -212,7 +212,13 @@ export default class Issues extends View {
             if (!go()) return stop();
             const found = await repoOf(root, on);
             if (this.ticket !== ticket) return;
-            if (!found.repo) { this.forget(key); this.show(null, root, on); this.error = /no git remotes/i.test(found.error ?? "") ? "This git repository has no remote. Add one with `git remote add origin <url>`, then refresh." : `Couldn't find the GitHub repository${found.error ? `: ${found.error}` : ""}`; return; }
+            if (!found.repo) {
+              const was = this.places[key]?.repo;
+              if (was && isDenied(found.error ?? "")) this.drop(source(was, on), turn);
+              this.forget(key); this.show(null, root, on);
+              this.error = /no git remotes/i.test(found.error ?? "") ? "This git repository has no remote. Add one with `git remote add origin <url>`, then refresh." : `Couldn't find the GitHub repository${found.error ? `: ${found.error}` : ""}`;
+              return;
+            }
             repo = found.repo;
           }
           this.remember(key, root, repo, on);
@@ -233,7 +239,9 @@ export default class Issues extends View {
         if (this.ticket === ticket) this.error = null;   // a later read's error stays
         this.startOn(ranked);
       } catch (e) {
-        if (this.ticket === ticket) { this.error = String(e?.message ?? e); this.fetched = Date.now(); }
+        const error = String(e?.message ?? e);
+        const gone = isDenied(error) && this.drop(source(repo, on), turn);
+        if (gone || this.ticket === ticket) { this.error = error; this.fetched = Date.now(); }
       } finally {
         if (this.ticket === ticket) this.loading = false;
         cx.notify();
@@ -281,6 +289,20 @@ export default class Issues extends View {
   keep(from, issues, fetched, ranked = this.cache.get(from)?.ranked, total = this.cache.get(from)?.total) {
     this.cache.delete(from);
     this.cache.set(from, { issues, fetched, ranked, total });
+    this.saveCache();
+  }
+
+  // GitHub refused a read: what was kept from before goes, also from the list. True if it was on screen.
+  drop(from, turn) {
+    if (turn <= (this.newest.get(from) ?? 0)) return false;   // a later read was let in
+    this.newest.set(from, turn);
+    if (this.cache.delete(from)) this.saveCache();
+    if (source(this.repo, this.on) !== from) return false;
+    this.issues = []; this.total = 0;
+    return true;
+  }
+
+  saveCache() {
     while (this.cache.size > KEEP_REPOS) this.cache.delete(this.cache.keys().next().value);
     let text = JSON.stringify([...this.cache]);
     while (bytes(text) > KEEP_BYTES && this.cache.size > 1) {
