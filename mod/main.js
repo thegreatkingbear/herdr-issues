@@ -21,7 +21,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Popover, Scrollbar, ScrollHandle, TextView, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { spaces, panes, focused, exec, theme, props, window, layout, nextCommand, run, checking } from "herdr";
-import { repoOf, fetchIssues, search, grouped, VIEWS, forAgent, ago, setPriority, editIssue, isPriority, isBlocked, classify, areaOf, typeOf,
+import { repoOf, fetchIssues, isDenied, search, grouped, VIEWS, forAgent, ago, setPriority, editIssue, isPriority, isBlocked, classify, areaOf, typeOf,
   priorityLabel, priorityLevels, listLabels, createLabel, addLabel, removeLabel } from "./data.js";
 
 const EVERY = 5 * 60 * 1000;
@@ -29,6 +29,7 @@ const SETTLE = 5 * 1000;       // after branches move, GitHub takes a moment to 
 const FRESH = 60 * 1000;       // a repository read this recently isn't read again on a switch
 const KEEP_REPOS = 6;          // repositories whose issues are kept between switches and restarts
 const KEEP_PLACES = 60;        // folders whose repository is remembered
+const KEEP_REFS = 20;          // checkouts whose branches are remembered, to see them move
 const KEEP_VIEWS = 60;         // repositories whose chosen view is remembered
 const KEEP_BYTES = 900 << 10;  // most UTF-8 bytes the kept issues may take (the store refuses a value over 1 MiB)
 
@@ -53,6 +54,10 @@ function bytes(text) {
   }
   return n;
 }
+
+// Where a repository's issues were read: each machine has its own `gh` login, which may see other
+// issues, so what one read is never shown for another.
+const source = (repo, on) => JSON.stringify([on, repo]);
 
 function location() {
   const space = spaces().find(s => s.active), f = focused();
@@ -99,10 +104,13 @@ export default class Issues extends View {
     // The one card whose label picker is open ({ number, filter: InputState, text }), and each
     // repository's labels once the picker has read them (repo → array, or "loading").
     this.picking = null; this.repoLabels = new Map();
-    // Folder (`{cwd, on}`) → { root, repo }, and repo → { issues, fetched, ranked }, most recent last.
+    // Folder (`{cwd, on}`) → { root, repo }, and repository on a machine (source()) → { issues, fetched,
+    // ranked, total }, most recent last.
     this.places = load("places", {});
     this.cache = new Map(load("cache", []));
-    // Reads are numbered as they begin: the last one kept for each repository (`newest`), so that a
+    // Checkout (`{root, on}`) → its branches as last read, the last looked at last.
+    this.refs = new Map();
+    // Reads are numbered as they begin: the last one kept for each source() (`newest`), so that a
     // slow one never replaces a later one's issues. `owed`: a read was given up out of sight.
     this.turn = 0; this.newest = new Map(); this.owed = false; this.total = 0;
     this.scroll = ScrollHandle.new(); this.drawn = false;
@@ -154,12 +162,17 @@ export default class Issues extends View {
       try {
         const r = await exec("git", ["for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/remotes"], { cwd: root, on });
         if (r.code !== 0) return;
-        const seen = this.refs;
-        this.refs = { at, list: r.stdout };
-        if (seen?.at !== at || seen.list === r.stdout) return;
-        await cx.sleep(SETTLE);
-        if (!this.shown()) { this.wasShown = false; this.refs = seen; return; }   // hidden meanwhile: found again once shown
-        if (JSON.stringify({ root: this.root, on: this.on }) === at) this.reread(cx);
+        const seen = this.refs.get(at);
+        if (seen !== undefined && seen !== r.stdout) {
+          await cx.sleep(SETTLE);
+          // Hidden or on another project meanwhile: not noted, so found again once this one shows.
+          if (!this.shown()) { this.wasShown = false; return; }
+          if (JSON.stringify(location()) !== this.key || JSON.stringify({ root: this.root, on: this.on }) !== at) return;
+          this.reread(cx);
+        }
+        this.refs.delete(at);
+        this.refs.set(at, r.stdout);
+        if (this.refs.size > KEEP_REFS) this.refs.delete(this.refs.keys().next().value);
       } catch {
         // git couldn't run or the machine is away: the timed read still comes
       } finally {
@@ -186,8 +199,8 @@ export default class Issues extends View {
     this.owed = false;
     this.loading = true; cx.notify();
     cx.spawn(async cx => {
+      let root = place?.root, repo = place?.repo;
       try {
-        let root = place?.root, repo = place?.repo;
         if (!repo) {
           const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd, on });
           if (this.ticket !== ticket) return;
@@ -199,23 +212,36 @@ export default class Issues extends View {
             if (!go()) return stop();
             const found = await repoOf(root, on);
             if (this.ticket !== ticket) return;
-            if (!found.repo) { this.forget(key); this.show(null, root, on); this.error = /no git remotes/i.test(found.error ?? "") ? "This git repository has no remote. Add one with `git remote add origin <url>`, then refresh." : `Couldn't find the GitHub repository${found.error ? `: ${found.error}` : ""}`; return; }
+            if (!found.repo) {
+              const was = this.places[key]?.repo;
+              if (was && isDenied(found.error ?? "")) this.drop(source(was, on), turn);
+              this.forget(key); this.show(null, root, on);
+              this.error = /no git remotes/i.test(found.error ?? "") ? "This git repository has no remote. Add one with `git remote add origin <url>`, then refresh." : `Couldn't find the GitHub repository${found.error ? `: ${found.error}` : ""}`;
+              return;
+            }
             repo = found.repo;
           }
           this.remember(key, root, repo, on);
-          if (repo !== this.repo) this.show(repo, root, on);
+          // The same repository from another checkout (a nested one, made since): watch that one's branches.
+          if (repo !== this.repo) this.show(repo, root, on); else this.root = root;
         }
         if (!go()) return stop();
         const read = await fetchIssues(repo, root, on, go), fetched = Date.now();
         if (!read) return stop();
         const { issues, total, ranked } = read;
         // Kept even if the panel has moved on meanwhile, but not over what a later read brought.
-        if (turn > (this.newest.get(repo) ?? 0)) { this.newest.set(repo, turn); this.keep(repo, issues, fetched, ranked, total); }
-        if (this.ticket !== ticket) return;
-        this.issues = issues; this.total = total; this.error = null; this.fetched = fetched;
+        const from = source(repo, on);
+        if (turn <= (this.newest.get(from) ?? 0)) return;
+        this.newest.set(from, turn); this.keep(from, issues, fetched, ranked, total);
+        // Shown whenever its repository is, also when the panel went to another one and came back meanwhile.
+        if (source(this.repo, this.on) !== from) return;
+        this.issues = issues; this.total = total; this.fetched = fetched;
+        if (this.ticket === ticket) this.error = null;   // a later read's error stays
         this.startOn(ranked);
       } catch (e) {
-        if (this.ticket === ticket) { this.error = String(e?.message ?? e); this.fetched = Date.now(); }
+        const error = String(e?.message ?? e);
+        const gone = isDenied(error) && this.drop(source(repo, on), turn);
+        if (gone || this.ticket === ticket) { this.error = error; this.fetched = Date.now(); }
       } finally {
         if (this.ticket === ticket) this.loading = false;
         cx.notify();
@@ -226,7 +252,7 @@ export default class Issues extends View {
   // Switch the panel to a repository, with its kept issues if there are any.
   show(repo, root, on) {
     if (repo !== this.repo) { this.flash = null; this.expanded.clear(); this.failed.clear(); this.stopEditing(); this.stopPicking(); this.asking = null; this.clearSearch(); this.start = null; this.menu = null; }
-    const kept = repo ? this.cache.get(repo) : null;
+    const kept = repo ? this.kept(repo, on) : null;
     this.view = this.views[repo] ?? null;
     if (kept) this.startOn(kept.ranked);
     this.repo = repo; this.root = root; this.on = on; this.error = null;
@@ -255,10 +281,28 @@ export default class Issues extends View {
     store("places", JSON.stringify(this.places));
   }
 
+  kept(repo, on) {
+    return this.cache.get(source(repo, on));
+  }
+
   // Keep a repository's issues for the next switch; the oldest go when there are too many.
-  keep(repo, issues, fetched, ranked = this.cache.get(repo)?.ranked, total = this.cache.get(repo)?.total) {
-    this.cache.delete(repo);
-    this.cache.set(repo, { issues, fetched, ranked, total });
+  keep(from, issues, fetched, ranked = this.cache.get(from)?.ranked, total = this.cache.get(from)?.total) {
+    this.cache.delete(from);
+    this.cache.set(from, { issues, fetched, ranked, total });
+    this.saveCache();
+  }
+
+  // GitHub refused a read: what was kept from before goes, also from the list. True if it was on screen.
+  drop(from, turn) {
+    if (turn <= (this.newest.get(from) ?? 0)) return false;   // a later read was let in
+    this.newest.set(from, turn);
+    if (this.cache.delete(from)) this.saveCache();
+    if (source(this.repo, this.on) !== from) return false;
+    this.issues = []; this.total = 0;
+    return true;
+  }
+
+  saveCache() {
     while (this.cache.size > KEEP_REPOS) this.cache.delete(this.cache.keys().next().value);
     let text = JSON.stringify([...this.cache]);
     while (bytes(text) > KEEP_BYTES && this.cache.size > 1) {
@@ -489,8 +533,9 @@ export default class Issues extends View {
       const next = { ...i, ...change(i) };
       return { ...next, ...classify(next.names, next.issueType ?? null), updated: Date.now() };
     });
-    this.newest.set(repo, ++this.turn);   // a read begun before this write doesn't know of it
-    this.keep(repo, this.issues, this.fetched);
+    const from = source(repo, this.on);
+    this.newest.set(from, ++this.turn);   // a read begun before this write doesn't know of it
+    this.keep(from, this.issues, this.fetched);
   }
 
   // `done` takes what `work` answered; it returns false when nothing was written after all.
@@ -664,12 +709,14 @@ export default class Issues extends View {
   }
 
   // Scroll to an issue in this view and light it for a moment; one not in the list opens on GitHub.
-  // One the search leaves out ends the search.
-  jump(number, cx) {
+  // So does one of another repository, whose number may be some other issue's here. One the search
+  // leaves out ends the search.
+  jump({ number, url, elsewhere }, cx) {
+    if (elsewhere) return this.open(url, cx);
     const view = this.shownView, among = list => list.some(i => i.number === number);
     if (among(this.issues) && !among(search(this.issues, this.query.value()))) this.clearSearch();
     const group = grouped(view, search(this.issues, this.query.value())).find(g => g.issues.some(i => i.number === number));
-    if (!group) return this.open(`https://github.com/${this.repo}/issues/${number}`, cx);
+    if (!group) return this.open(url, cx);
     const k = `${view}:${group.id}`;
     if (this.folded().has(k)) this.fold(k, false);
     const rows = this.rows();
@@ -694,13 +741,13 @@ export default class Issues extends View {
 
   row(g, i, t) {
     const PRIORITY = this.priorityColors(t);
-    const chips = [];
-    for (const d of i.blockedBy) chips.push(this.chip(`by-${i.number}-${d.number}`, `waits #${d.number}`, t.blocked, t,
-      { strong: true, tip: `Can start once #${d.number} ${d.title} is done`, click: cx => this.jump(d.number, cx) }));
-    for (const d of i.blocking) chips.push(this.chip(`blk-${i.number}-${d.number}`, `→ #${d.number}`, t.accent, t,
-      { tip: `Blocks #${d.number} ${d.title}`, click: cx => this.jump(d.number, cx) }));
-    if (i.parent) chips.push(this.chip(`up-${i.number}`, `parent #${i.parent.number}`, t.muted, t,
-      { tip: i.parent.title, click: cx => this.jump(i.parent.number, cx) }));
+    const chips = [], name = d => `${d.elsewhere ?? ""}#${d.number}`;
+    for (const d of i.blockedBy) chips.push(this.chip(`by-${i.number}-${name(d)}`, `waits ${name(d)}`, t.blocked, t,
+      { strong: true, tip: `Can start once ${name(d)} ${d.title} is done`, click: cx => this.jump(d, cx) }));
+    for (const d of i.blocking) chips.push(this.chip(`blk-${i.number}-${name(d)}`, `→ ${name(d)}`, t.accent, t,
+      { tip: `Blocks ${name(d)} ${d.title}`, click: cx => this.jump(d, cx) }));
+    if (i.parent) chips.push(this.chip(`up-${i.number}`, `parent ${name(i.parent)}`, t.muted, t,
+      { tip: i.parent.title, click: cx => this.jump(i.parent, cx) }));
     if (i.sub) chips.push(this.chip(`sub-${i.number}`, `sub ${i.sub.completed}/${i.sub.total}`, i.sub.completed === i.sub.total ? t.done : t.muted, t, { tip: "Sub-issues done/total" }));
     // Labels, priority ones left out (the card shows P0-P3), and the ones the list is grouped by.
     // Area and type labels show without their prefix. A GitHub issue type shows as a plain chip.

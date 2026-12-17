@@ -24,7 +24,8 @@ relations and sub-issues first, and reads labels in the spellings repositories c
 - Order within a group: priority → `release` → bug → blocks the most other issues → most recently updated.
 - Dependencies come from GitHub's built-in "blocked by" relations and sub-issues. Each issue shows
   `waits #N` (must finish first), `→ #N` (issues this one blocks), `parent #N` and `sub 1/3`.
-  Clicking a `#N` chip scrolls to that issue, or opens it on GitHub if it isn't in the list.
+  Clicking a `#N` chip scrolls to that issue, or opens it on GitHub if it isn't in the list. An issue of
+  another repository shows as `owner/name#N` and opens there.
 - Clicking an issue unfolds its body (Markdown) under the card, with an "Open on GitHub ↗" button;
   click the card again to fold it. **Copy for agent** copies the issue's title, description and URL, ready to
   paste into an agent's prompt.
@@ -57,12 +58,17 @@ relations and sub-issues first, and reads labels in the spellings repositories c
   labels above; any other label shows as a chip on the card.
 - While shown, the panel reloads every 5 minutes, when you move to another folder, a few seconds after a
   commit, merge, pull or push moves the repository's branches (checked every 20 seconds with `git`), and
-  when you click ↻. While hidden it runs neither `git` nor `gh`; it catches up when it shows again.
+  when you click ↻. While hidden it starts neither `git` nor `gh` by itself, and catches up when it shows again;
+  a refresh you asked for is finished.
+- After you change a project's remote to another repository, click ↻ once: until then the panel goes on reading the
+  old one. Once GitHub says that your login can't see a repository, its kept issues are dropped.
 
 ## Requirements
 
 - The Herdr app (`herdr-app`). Used on macOS; not tried on Windows or Linux yet.
-- A `gh` login (`gh auth status`). For a terminal on a remote machine, that machine's `gh` is used.
+- A `gh` login (`gh auth status`). For a terminal on a remote machine, that machine's `gh` is used,
+  and its issues are kept apart from what another machine's login read. A repository on another GitHub host is read
+  from and written to that host, and shows as `host/owner/name` (not tried on a real one yet).
 - The Issues button in the tab bar is added to Power Tools' `tabs-names` mod. Without that mod,
   only the `panel-body` slot in the layout is created.
 
