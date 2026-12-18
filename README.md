@@ -60,8 +60,8 @@ relations and sub-issues first, and reads labels in the spellings repositories c
   commit, merge, pull or push moves the repository's branches (checked every 20 seconds with `git`), and
   when you click ↻. While hidden it starts neither `git` nor `gh` by itself, and catches up when it shows again;
   a refresh you asked for is finished.
-- After you change a project's remote to another repository, click ↻ once: until then the panel goes on reading the
-  old one. Once GitHub says that your login can't see a repository, its kept issues are dropped.
+- After you change a project's remote, click ↻ once from any folder of the checkout. This updates all its folders on
+  that machine. Until then the panel keeps reading the old repository. Once GitHub says that your login can't see a repository, its kept issues are dropped.
 
 ## Requirements
 

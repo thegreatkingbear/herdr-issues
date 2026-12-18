@@ -212,8 +212,16 @@ export default class Issues extends View {
             if (!go()) return stop();
             const found = await repoOf(root, on);
             if (this.ticket !== ticket) return;
+            const was = this.places[key]?.repo;
+            // A remote belongs to the whole checkout. Keep other machines and nested roots separate.
+            if (force) {
+              for (const [folder, entry] of Object.entries(this.places)) {
+                if (entry.root !== root || entry.on !== on) continue;
+                if (found.repo) entry.repo = found.repo;
+                else delete this.places[folder];
+              }
+            }
             if (!found.repo) {
-              const was = this.places[key]?.repo;
               if (was && isDenied(found.error ?? "")) this.drop(source(was, on), turn);
               this.forget(key); this.show(null, root, on);
               this.error = /no git remotes/i.test(found.error ?? "") ? "This git repository has no remote. Add one with `git remote add origin <url>`, then refresh." : `Couldn't find the GitHub repository${found.error ? `: ${found.error}` : ""}`;
@@ -276,7 +284,6 @@ export default class Issues extends View {
   }
 
   forget(key) {
-    if (!(key in this.places)) return;
     delete this.places[key];
     store("places", JSON.stringify(this.places));
   }
