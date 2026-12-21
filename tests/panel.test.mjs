@@ -41,13 +41,14 @@ writeFileSync(join(dir, "kit.mjs"), `
 export class View {}
 const e = globalThis.element, a = globalThis.app;
 export const div = e, svg = e, v_flex = e, h_flex = e, Popover = e(), Scrollbar = { vertical: () => { a.bars++; return e(); } }, TextView = e(), Input = e(), Textarea = e();
-export const ScrollHandle = { new: e }, InputState = { new: ({ value = "" } = {}) => ({ value: () => value, set_value(v) { value = v; }, on() {}, focus() { app.focus = "search"; }, blur() { this.left = true; }, release() {} }) }, TextareaState = { new: e };
+const field = ({ value = "" } = {}) => ({ value: () => value, set_value(v) { value = v; }, on() {}, set_auto_grow() {}, focus() { app.focus = "search"; }, blur() { this.left = true; }, release() { this.released = true; } });
+export const ScrollHandle = { new: e }, InputState = { new: field }, TextareaState = { new: field };
 `);
 const copy = (name, change) => writeFileSync(join(dir, name.replace(/\.js$/, ".mjs")), change(readFileSync(join(mod, name), "utf8")));
 copy("data.js", s => s.replace('from "herdr"', 'from "./herdr.mjs"'));
 copy("main.js", s => s.replace('from "herdr"', 'from "./herdr.mjs"').replace(/from "gpui-(kit|base)"/g, 'from "./kit.mjs"').replace("./data.js", "./data.mjs"));
 const { default: Issues } = await import(pathToFileURL(join(dir, "main.mjs")));
-const { NONE } = await import(pathToFileURL(join(dir, "data.mjs")));
+const { NONE, priorityLevels } = await import(pathToFileURL(join(dir, "data.mjs")));
 
 const settle = async () => { for (let k = 0; k < 5; k++) await new Promise(r => setTimeout(r, 0)); };
 const slot = { id: "issues", type: "block", content: { mod: "issues" } };
@@ -390,6 +391,7 @@ for (const platform of ["macos", "windows"]) {
   assert.equal(panel.asking, null);
   await settle();
   assert.deepEqual(writes.splice(0), make);
+  assert.deepEqual(priorityLevels(panel.repoLabels.get("me/a")), [1], "only the level made is offered from now on");
 
   // The picker: Enter or + Create asks; other text, or closing the picker, takes the question back.
   panel.startPicking(issue(), cx);
@@ -628,6 +630,111 @@ for (const platform of ["macos", "windows"]) {
     panel.toggle(groups()[0].id, cx);
     assert.deepEqual(panel.rows().filter(r => r.i).map(r => r.i.number), [2, 3]);
   }
+}
+
+// A panel on `me/a` whose writes go to a stand-in that changes issue 1 in `app.issues`, where the next
+// read finds it. `writes` notes each as "METHOD path field=value...". `fail` gives a write's error from its
+// method, or null; while `p.gate` is a promise, writes wait for it.
+async function editable({ labels = ["P1"], names = [], body = "", fail = () => null } = {}) {
+  const p = await open({ labels, issues: [node(1, { names, body })] });
+  const read = app.exec;
+  p.writes = [];
+  app.exec = async (cmd, args, o) => {
+    if (args[0] !== "api" || args[1] === "graphql") return read(cmd, args, o);
+    const x = args.indexOf("-X"), field = k => args.find(a => a.startsWith(`${k}=`))?.slice(k.length + 1);
+    if (x >= 0) {
+      const error = fail(args[x + 1]);
+      if (error) return { code: 1, stdout: "", stderr: error };
+      if (p.gate) await p.gate;
+      const [method, path] = args.slice(x + 1, x + 3), nodes = app.issues[0].labels.nodes;
+      p.writes.push([method, path, ...args.filter(a => /^(name|labels\[\]|title|body)=/.test(a))].join(" "));
+      if (method === "PATCH") for (const k of ["title", "body"]) if (field(k) !== undefined) app.issues[0][k] = field(k);
+      if (method === "POST" && path.includes("/issues/")) nodes.push({ name: field("labels[]"), color: "000000" });
+      if (method === "DELETE") nodes.splice(nodes.findIndex(l => l.name === decodeURIComponent(path.split("/").pop())), 1);
+      return { code: 0, stdout: "", stderr: "" };
+    }
+    const path = args.find(a => a.startsWith("repos/"));
+    const out = /\/issues\/\d+\/labels/.test(path) ? JSON.stringify(app.issues[0].labels.nodes.map(l => l.name))
+      : /\/labels/.test(path) ? app.labels.map(name => JSON.stringify({ name, color: "000000" })).join("\n")
+      : JSON.stringify({ title: app.issues[0].title, body: app.issues[0].body });
+    return { code: 0, stdout: out, stderr: "" };
+  };
+  p.issue = () => p.panel.issues[0];
+  return p;
+}
+
+// Editing writes only what changed, keeps a description's first-line indent, and text typed while it saves stays.
+{
+  const p = await editable({ body: "\n    code\nmore\n" });
+  const { panel, cx, writes, issue } = p;
+  assert.equal(issue().body, "    code\nmore", "the first line's indent is kept");
+  panel.expand(1, cx);
+  panel.startEditing(issue(), cx);
+  panel.editing.title.set_value("Renamed");
+  panel.save(cx);
+  await settle();
+  assert.deepEqual(writes.splice(0), ["PATCH repos/me/a/issues/1 title=Renamed"]);
+  assert.deepEqual([panel.editing, issue().title, app.issues[0].body], [null, "Renamed", "\n    code\nmore\n"]);
+
+  panel.startEditing(issue(), cx);
+  let go;
+  p.gate = new Promise(done => { go = done; });
+  panel.editing.title.set_value("Second");
+  panel.save(cx);
+  await settle();
+  const fields = panel.editing;
+  fields.body.set_value("Typed meanwhile");
+  p.gate = null; go();
+  await settle();
+  assert.deepEqual([panel.editing, fields.base, writes.splice(0)], [fields, { title: "Second", body: "    code\nmore" }, ["PATCH repos/me/a/issues/1 title=Second"]]);
+  panel.save(cx);
+  await settle();
+  assert.deepEqual([panel.editing, panel.failed.has(1), writes.splice(0)], [null, false, ["PATCH repos/me/a/issues/1 body=Typed meanwhile"]]);
+
+  // Someone else saved meanwhile: nothing is written, and the text typed stays.
+  panel.startEditing(issue(), cx);
+  app.issues[0].body = "Theirs";
+  panel.editing.body.set_value("Mine");
+  panel.save(cx);
+  await settle();
+  assert.deepEqual(writes, []);
+  assert.match(panel.failed.get(1), /changed on GitHub after you started editing/);
+  assert.equal(panel.editing.body.value(), "Mine");
+}
+
+// A write belongs to its repository on its machine, and one that ends elsewhere is kept for the way back.
+{
+  const p = await editable({ labels: ["bug"] });
+  const { panel, cx, writes, issue, draw } = p;
+  let go;
+  p.gate = new Promise(done => { go = done; });
+  panel.expand(1, cx);
+  panel.toggleLabel(issue(), { name: "bug", color: "#000000" }, cx);
+  await settle();
+  app.folder = "/b"; await draw();
+  assert.deepEqual([panel.repo, panel.saving.has(panel.id(1))], ["me/b", false], "me/b's issue 1 is not held by me/a's");
+  app.folder = "/a"; await draw();
+  panel.askLabel(issue(), "later", cx);
+  assert.deepEqual([panel.saving.get(panel.id(1)), panel.asking], ["labels", null], "back on me/a it still is");
+
+  app.folder = "/b"; await draw();
+  p.gate = null; go();
+  await settle();
+  assert.deepEqual([writes, issue().names, panel.kept("me/a", null).issues[0].names, panel.kept("me/a", null).fetched], [["POST repos/me/a/issues/1/labels labels[]=bug"], [], ["bug"], 0]);
+  app.folder = "/a"; await draw(); await settle();
+  assert.ok(panel.fetched > 0, "read again");
+  assert.deepEqual(issue().names, ["bug"]);
+}
+
+// A change refused halfway is read again: a priority is an add, then a remove, and here the remove is refused.
+{
+  const { panel, cx, issue } = await editable({ labels: ["P1", "P2"], names: ["P2"], fail: method => method === "DELETE" ? "HTTP 403: Must have admin rights" : null });
+  panel.expand(1, cx);
+  await settle();
+  panel.setPriority(issue(), 1, cx);
+  await settle();
+  assert.match(panel.failed.get(1), /admin rights/);
+  assert.deepEqual([issue().names, issue().priority, panel.saving.size], [["P2", "P1"], 1, 0]);
 }
 
 console.log("PASS panel");

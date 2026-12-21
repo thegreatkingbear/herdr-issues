@@ -36,7 +36,12 @@ relations and sub-issues first, and reads labels in the spellings repositories c
   **Edit labels** lists the repository's labels (priority ones left out): click one to add or remove it,
   type to filter, and Enter or **+ Create "…"** adds a label the repository doesn't have, after asking to create it.
   **Edit** turns the title and body into fields: Save (or ⌘↩, Ctrl+Enter outside macOS) writes them to GitHub, Cancel drops them.
-  Save is refused if the issue was changed on GitHub after editing started.
+  Only what you changed is written, so a description you left alone stays exactly as it was, and text typed while
+  a save runs stays in the fields. Save is refused if the issue was changed on GitHub after editing started. That check
+  is made just before the write, and GitHub can't make the write itself conditional, so a change saved elsewhere in
+  that same moment is still overwritten.
+  A change shows at once, and GitHub is then read again, also after a refused one: a priority is an add and a remove,
+  and if the remove is refused the add stays.
 - **Keyboard:** go to the panel as to a pane (`pane.go`, ⌘⌥→ by default) or click an issue or a group. These keys act only
   while it has the keyboard, and a border marks the row they act on:
 
