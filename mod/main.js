@@ -97,13 +97,14 @@ export default class Issues extends View {
     this.expanded = new Set();
     // Writes to GitHub: an issue being saved (`id()` → "priority" | "labels" | "edit"), kept
     // across repositories so coming back can't start a second one; the last failure per issue of
-    // the shown repository; and the one issue whose title and body are being edited.
-    this.saving = new Map(); this.failed = new Map(); this.editing = null;
+    // the shown repository; and the issues whose title and
+    // body are being edited (number → { number, title, body, base, focused }), each with a draft of its own.
+    this.saving = new Map(); this.failed = new Map(); this.drafts = new Map();
     // A label that isn't in the repository yet is only made after a yes: the question a card shows,
     // { number, name, why, yes(cx) }.
     this.asking = null;
     // The one card whose label picker is open ({ number, filter: InputState, text }), and each
-    // repository's labels once the picker has read them (repo → array, or "loading").
+    // repository's labels on a machine, once read (`source()` → array, or a mark while they are read).
     this.picking = null; this.repoLabels = new Map(); this.labelsOwed = false;
     // Folder (`{cwd, on}`) → { root, repo }, and repository on a machine (source()) → { issues, fetched,
     // ranked, total }, most recent last.
@@ -263,7 +264,11 @@ export default class Issues extends View {
   show(repo, root, on) {
     if (repo !== this.repo) { this.flash = null; this.expanded.clear(); this.clearSearch(); this.start = null; this.menu = null; }
     // A draft or a question belongs to the machine too: its `gh` login is the one that would write.
-    if (!this.here(repo, on)) { this.failed.clear(); this.stopEditing(); this.stopPicking(); this.asking = null; }
+    if (!this.here(repo, on)) {
+      this.failed.clear(); for (const number of [...this.drafts.keys()]) this.stopEditing(number); this.stopPicking(); this.asking = null;
+      // Cards still unfolded need the labels this machine's login reads.
+      if (this.expanded.size) { this.labelsOwed = true; this.wasShown = false; }
+    }
     const kept = repo ? this.kept(repo, on) : null;
     this.view = this.views[repo] ?? null;
     if (kept) this.startOn(kept.ranked);
@@ -598,7 +603,7 @@ export default class Issues extends View {
         return false;
       }
       // A label made just now: the levels offered are those the repository has from now on.
-      const known = this.repoLabels.get(repo);
+      const known = this.repoLabels.get(source(repo, on));
       if (label && Array.isArray(known) && !known.some(l => l.name === label.name)) known.push(label);
       this.patch(repo, on, i.number, x => {
         const labels = x.labels.filter(l => !isPriority(l.name));
@@ -638,25 +643,36 @@ export default class Issues extends View {
   // A repository's labels may have changed: read them again for an open card, once the panel is on
   // screen (`due`). Otherwise the next card to unfold reads them.
   labelsAgain(repo, on, cx) {
-    this.repoLabels.delete(repo);
+    this.repoLabels.delete(source(repo, on));
     if (!this.here(repo, on) || !this.expanded.size) return;
     if (this.shown()) this.loadLabels(cx); else { this.labelsOwed = true; this.wasShown = false; }
   }
 
+  // The shown repository's labels as this machine's login read them: an array once read.
+  labels() { return this.repoLabels.get(source(this.repo, this.on)); }
+
   loadLabels(cx) {
-    const repo = this.repo, root = this.root, on = this.on;
-    if (!repo || this.repoLabels.has(repo)) return;
-    this.repoLabels.set(repo, "loading");
+    const repo = this.repo, root = this.root, on = this.on, from = source(repo, on), reading = {};
+    if (!repo || this.repoLabels.has(from)) return;
+    this.repoLabels.set(from, reading);
+    // Forgotten or read again meanwhile (`labelsAgain`): what this read brings is old.
+    const current = () => this.repoLabels.get(from) === reading;
     cx.spawn(async cx => {
-      try { this.repoLabels.set(repo, await listLabels(repo, root, on)); }
-      catch (e) { this.repoLabels.delete(repo); if (this.picking && this.here(repo, on)) this.failed.set(this.picking.number, String(e?.message ?? e)); }
+      try {
+        const labels = await listLabels(repo, root, on);
+        if (current()) this.repoLabels.set(from, labels);
+      } catch (e) {
+        if (!current()) return;
+        this.repoLabels.delete(from);
+        if (this.picking && this.here(repo, on)) this.failed.set(this.picking.number, String(e?.message ?? e));
+      }
       cx.notify();
     });
   }
 
   // The labels to show in a picker, priority labels left out: matches of the typed text first.
   choices(picking) {
-    const all = this.repoLabels.get(this.repo);
+    const all = this.labels();
     if (!Array.isArray(all)) return [];
     const q = picking.text.trim().toLowerCase();
     return all.filter(l => !isPriority(l.name) && (!q || l.name.toLowerCase().includes(q)))
@@ -685,7 +701,7 @@ export default class Issues extends View {
       let made;
       try { made = await createLabel(repo, { name }, root, on); }
       catch (e) { if (!/already_exists/i.test(String(e?.message ?? e))) throw e; made = { name, color: "#ededed" }; this.labelsAgain(repo, on, cx); }
-      const known = this.repoLabels.get(repo);
+      const known = this.repoLabels.get(source(repo, on));
       if (Array.isArray(known) && !known.some(l => l.name.toLowerCase() === name.toLowerCase())) known.push(made);
       await addLabel(repo, i.number, name, root, on);
       return made;
@@ -699,30 +715,32 @@ export default class Issues extends View {
   }
 
   startEditing(i, cx) {
-    this.stopEditing();
+    if (this.drafts.has(i.number)) return;
     const title = InputState.new({ value: i.title, placeholder: "Title" });
     const body = TextareaState.new({ value: i.body, placeholder: "Description (Markdown)" });
     body.set_auto_grow(6, 24);
+    const draft = { number: i.number, title, body, base: { title: i.title, body: i.body }, focused: null };
     for (const [state, name] of [[title, "title"], [body, "body"]]) {
-      state.on("focus", (_e, cx) => { if (this.editing) { this.editing.focused = name; cx.notify(); } });
-      state.on("blur", (_e, cx) => { if (this.editing?.focused === name) { this.editing.focused = null; cx.notify(); } });
+      state.on("focus", (_e, cx) => { draft.focused = name; cx.notify(); });
+      state.on("blur", (_e, cx) => { if (draft.focused === name) { draft.focused = null; cx.notify(); } });
     }
-    title.on("submit", (_e, cx) => this.save(cx));
-    body.on("submit", (e, cx) => { if (e?.secondary) this.save(cx); });
-    this.editing = { number: i.number, title, body, base: { title: i.title, body: i.body }, focused: null };
+    title.on("submit", (_e, cx) => this.save(i.number, cx));
+    body.on("submit", (e, cx) => { if (e?.secondary) this.save(i.number, cx); });
+    this.drafts.set(i.number, draft);
     this.failed.delete(i.number);
     cx.timer.after(40, () => body.focus());
     cx.notify();
   }
 
-  stopEditing() {
-    if (!this.editing) return;
-    this.editing.title.release(); this.editing.body.release();
-    this.editing = null;
+  stopEditing(number) {
+    const draft = this.drafts.get(number);
+    if (!draft) return;
+    draft.title.release(); draft.body.release();
+    this.drafts.delete(number);
   }
 
-  save(cx) {
-    const e = this.editing;
+  save(number, cx) {
+    const e = this.drafts.get(number);
     if (!e || this.saving.has(this.id(e.number))) return;
     const typed = e.title.value(), title = typed.trim(), body = e.body.value();
     if (!title) { this.failed.set(e.number, "The title can't be empty."); cx.notify(); return; }
@@ -730,13 +748,13 @@ export default class Issues extends View {
     const change = {};
     if (title !== e.base.title.trim()) change.title = title;
     if (tidyBody(body) !== e.base.body) change.body = body;
-    if (!Object.keys(change).length) { this.stopEditing(); cx.notify(); return; }
+    if (!Object.keys(change).length) { this.stopEditing(number); cx.notify(); return; }
     this.write(e.number, "edit", cx, (repo, root, on) => editIssue(repo, e.number, change, e.base, root, on), (_done, repo, on) => {
       const saved = { title: change.title ?? e.base.title, body: "body" in change ? tidyBody(change.body) : e.base.body };
       this.patch(repo, on, e.number, () => saved);
-      if (this.editing !== e) return;
+      if (this.drafts.get(number) !== e) return;
       // Typed on while it was saving: the fields stay, and the next Save starts from what was saved.
-      if (e.title.value() === typed && e.body.value() === body) this.stopEditing(); else e.base = saved;
+      if (e.title.value() === typed && e.body.value() === body) this.stopEditing(number); else e.base = saved;
     });
   }
 
@@ -833,10 +851,10 @@ export default class Issues extends View {
   // Clicks in here don't fold the card, so the text can be selected and its links followed.
   body(i, t) {
     const saving = this.saving.get(this.id(i.number)), failed = this.failed.get(i.number);
-    const editing = this.editing?.number === i.number ? this.editing : null;
+    const editing = this.drafts.get(i.number);
     const PRIORITY = this.priorityColors(t);
     // The levels the repository has labels for (all four, made as `priority:P<n>`, when it has none).
-    const known = this.repoLabels.get(this.repo), labels = Array.isArray(known) ? known : [];
+    const known = this.labels(), labels = Array.isArray(known) ? known : [];
     const levels = Array.isArray(known) ? priorityLevels(known) : [0, 1, 2, 3];
     if (i.priority !== null && !levels.includes(i.priority)) levels.push(i.priority);
     const choices = [...levels.sort(), null].map(p => {
@@ -869,7 +887,7 @@ export default class Issues extends View {
         ? v_flex().gap(6)
             .child(field("title", Input.new(editing.title)))
             .child(field("body", Textarea.new(editing.body))
-              .on_key_down((e, cx) => { if (e.key === "enter" && (mac() ? e.modifiers?.platform : e.modifiers?.control)) { this.save(cx); cx.stop_propagation(); } }))
+              .on_key_down((e, cx) => { if (e.key === "enter" && (mac() ? e.modifiers?.platform : e.modifiers?.control)) { this.save(i.number, cx); cx.stop_propagation(); } }))
         : i.body
           ? div().text_size(12).whitespace_normal().child(TextView.markdown(`md-${i.number}`, i.body).selectable(true)
               .on_link_click((url, cx) => this.open(url, cx)))
@@ -877,9 +895,9 @@ export default class Issues extends View {
       .when(Boolean(failed), el => el.child(div().p(6).rounded(6).bg(t.ansi1 + "18").text_size(11).text_color(t.ansi1).whitespace_normal().child(failed)))
       .when(Boolean(editing), el => el.child(h_flex().gap(6).items_center()
         .child(this.chip(`save-${i.number}`, saving === "edit" ? "Saving…" : "Save", t.accent, t,
-          { strong: true, tip: `Save the title and body to GitHub (${mac() ? "⌘↩" : "Ctrl+Enter"})`, click: saving ? null : cx => this.save(cx) }))
+          { strong: true, tip: `Save the title and body to GitHub (${mac() ? "⌘↩" : "Ctrl+Enter"})`, click: saving ? null : cx => this.save(i.number, cx) }))
         .child(this.chip(`cancel-${i.number}`, "Cancel", t.muted, t,
-          { tip: "Drop the changes", click: saving ? null : cx => { this.stopEditing(); this.failed.delete(i.number); cx.notify(); } }))));
+          { tip: "Drop the changes", click: saving ? null : cx => { this.stopEditing(i.number); this.failed.delete(i.number); cx.notify(); } }))));
   }
 
   // Only a click answers it: the Enter that asked, pressed twice, must not also say yes.
@@ -902,7 +920,7 @@ export default class Issues extends View {
       }))
       .when(saving === "labels", el => el.child(svg("mods/workspace-chrome/spinner.svg").ml(2).size(11).text_color(t.dim).spin(900)));
     if (!picking) return row;
-    const known = this.repoLabels.get(this.repo);
+    const known = this.labels();
     const typed = picking.text.trim();
     const choices = this.choices(picking);
     const chips = choices.map(({ label: l }) => {
@@ -926,7 +944,7 @@ export default class Issues extends View {
         .border_color(picking.focused ? t.accent : t.input).bg(t.background).cursor_text()
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .child(Input.new(picking.filter).w_full().text_size(12).text_color(t.foreground)))
-      .child(known === "loading" || known === undefined
+      .child(!Array.isArray(known)
         ? div().text_size(11).text_color(t.dim).child("Reading labels…")
         : chips.length ? h_flex().flex_wrap().gap(4).children(chips)
         : div().text_size(11).text_color(t.dim).child("No labels"));

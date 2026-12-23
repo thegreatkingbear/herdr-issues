@@ -391,7 +391,7 @@ for (const platform of ["macos", "windows"]) {
   assert.equal(panel.asking, null);
   await settle();
   assert.deepEqual(writes.splice(0), make);
-  assert.deepEqual(priorityLevels(panel.repoLabels.get("me/a")), [1], "only the level made is offered from now on");
+  assert.deepEqual(priorityLevels(panel.labels()), [1], "only the level made is offered from now on");
 
   // The picker: Enter or + Create asks; other text, or closing the picker, takes the question back.
   panel.startPicking(issue(), cx);
@@ -671,50 +671,50 @@ async function editable({ labels = ["P1"], names = [], body = "", fail = () => n
   assert.equal(issue().body, "    code\nmore", "the first line's indent is kept");
   panel.expand(1, cx);
   panel.startEditing(issue(), cx);
-  panel.editing.title.set_value("Renamed");
-  panel.save(cx);
+  panel.drafts.get(1).title.set_value("Renamed");
+  panel.save(1, cx);
   await settle();
   assert.deepEqual(writes.splice(0), ["PATCH repos/me/a/issues/1 title=Renamed"]);
-  assert.deepEqual([panel.editing, issue().title, app.issues[0].body], [null, "Renamed", "\n    code\nmore\n"]);
+  assert.deepEqual([panel.drafts.get(1) ?? null, issue().title, app.issues[0].body], [null, "Renamed", "\n    code\nmore\n"]);
 
   panel.startEditing(issue(), cx);
   let go;
   p.gate = new Promise(done => { go = done; });
-  panel.editing.title.set_value("Second");
-  panel.save(cx);
+  panel.drafts.get(1).title.set_value("Second");
+  panel.save(1, cx);
   await settle();
-  const fields = panel.editing;
+  const fields = panel.drafts.get(1);
   fields.body.set_value("Typed meanwhile");
   p.gate = null; go();
   await settle();
-  assert.deepEqual([panel.editing, fields.base, writes.splice(0)], [fields, { title: "Second", body: "    code\nmore" }, ["PATCH repos/me/a/issues/1 title=Second"]]);
-  panel.save(cx);
+  assert.deepEqual([panel.drafts.get(1) ?? null, fields.base, writes.splice(0)], [fields, { title: "Second", body: "    code\nmore" }, ["PATCH repos/me/a/issues/1 title=Second"]]);
+  panel.save(1, cx);
   await settle();
-  assert.deepEqual([panel.editing, panel.failed.has(1), writes.splice(0)], [null, false, ["PATCH repos/me/a/issues/1 body=Typed meanwhile"]]);
+  assert.deepEqual([panel.drafts.get(1) ?? null, panel.failed.has(1), writes.splice(0)], [null, false, ["PATCH repos/me/a/issues/1 body=Typed meanwhile"]]);
 
   // A space typed at the end of the title counts as typing on.
   panel.startEditing(issue(), cx);
   p.gate = new Promise(done => { go = done; });
-  panel.editing.title.set_value("Third");
-  panel.save(cx);
+  panel.drafts.get(1).title.set_value("Third");
+  panel.save(1, cx);
   await settle();
-  panel.editing.title.set_value("Third ");
+  panel.drafts.get(1).title.set_value("Third ");
   p.gate = null; go();
   await settle();
-  assert.equal(panel.editing?.title.value(), "Third ");
+  assert.equal(panel.drafts.get(1)?.title.value(), "Third ");
   assert.deepEqual(writes.splice(0), ["PATCH repos/me/a/issues/1 title=Third"]);
-  panel.save(cx);
-  assert.deepEqual([panel.editing, writes], [null, []], "nothing more to save");
+  panel.save(1, cx);
+  assert.deepEqual([panel.drafts.get(1) ?? null, writes], [null, []], "nothing more to save");
 
   // Someone else saved meanwhile: nothing is written, and the text typed stays.
   panel.startEditing(issue(), cx);
   app.issues[0].body = "Theirs";
-  panel.editing.body.set_value("Mine");
-  panel.save(cx);
+  panel.drafts.get(1).body.set_value("Mine");
+  panel.save(1, cx);
   await settle();
   assert.deepEqual(writes, []);
   assert.match(panel.failed.get(1), /changed on GitHub after you started editing/);
-  assert.equal(panel.editing.body.value(), "Mine");
+  assert.equal(panel.drafts.get(1).body.value(), "Mine");
 }
 
 // A write belongs to its repository on its machine, and one that ends elsewhere is kept for the way back.
@@ -762,16 +762,16 @@ async function editable({ labels = ["P1"], names = [], body = "", fail = () => n
   panel.expand(1, cx);
   await settle();
   panel.startEditing(issue(), cx);
-  const draft = panel.editing;
+  const draft = panel.drafts.get(1);
   draft.title.set_value("Mine");
-  panel.save(cx); await settle();
+  panel.save(1, cx); await settle();
   assert.deepEqual([writes.splice(0).length, app.calls.findLast(c => c.includes("PATCH"))?.on], [1, null], "saved where it began");
   panel.startEditing(issue(), cx);
-  const left = panel.editing;
+  const left = panel.drafts.get(1);
   left.title.set_value("Not saved");
   await to("box");
-  assert.deepEqual([panel.repo, panel.on, panel.editing, left.title.released, left.body.released], ["me/a", "box", null, true, true]);
-  panel.save(cx); await settle();
+  assert.deepEqual([panel.repo, panel.on, panel.drafts.get(1) ?? null, left.title.released, left.body.released], ["me/a", "box", null, true, true]);
+  panel.save(1, cx); await settle();
   assert.deepEqual(writes, [], "nothing is written with the other machine's login");
 
   // The question for a new label, a priority's and the picker's, and the picker itself.
@@ -805,13 +805,63 @@ async function editable({ labels = ["P1"], names = [], body = "", fail = () => n
     panel.toggleLabel(issue(), { name: "bug", color: "#000000" }, cx);
     Object.assign(app, away);
     await settle(); await draw();
-    assert.deepEqual([panel.failed.size, lists(), panel.repoLabels.has("me/a")], [1, before, false], `${how}: not read`);
+    assert.deepEqual([panel.failed.size, lists(), panel.labels() !== undefined], [1, before, false], `${how}: not read`);
     Object.assign(app, back);
     await draw(); await settle();
-    assert.deepEqual([lists(), Array.isArray(panel.repoLabels.get("me/a"))], [before + 1, true], `${how}: read once it shows`);
+    assert.deepEqual([lists(), Array.isArray(panel.labels())], [before + 1, true], `${how}: read once it shows`);
     await draw(); await settle();
     assert.equal(lists(), before + 1, `${how}: only once`);
   }
+}
+
+// Each issue keeps a draft of its own.
+{
+  const p = await editable();
+  const { panel, cx, writes } = p;
+  app.issues.push(node(2)); panel.refresh(cx, true); await settle();
+  const [one, two] = [1, 2].map(n => panel.issues.find(i => i.number === n));
+  panel.startEditing(one, cx);
+  const first = panel.drafts.get(1);
+  first.title.set_value("Mine");
+  panel.startEditing(two, cx);
+  panel.startEditing(one, cx);
+  assert.deepEqual([panel.drafts.get(1), first.title.value(), first.title.released], [first, "Mine", undefined]);
+  panel.stopEditing(2);
+  panel.save(1, cx); await settle();
+  assert.deepEqual([writes, panel.drafts.size], [["PATCH repos/me/a/issues/1 title=Mine"], 0]);
+}
+
+// Labels are kept per machine, and a read overtaken by a later one isn't kept.
+{
+  const p = await editable({ labels: ["bug"] });
+  const { panel, cx, draw } = p;
+  const names = () => panel.labels()?.map?.(l => l.name), to = async machine => { app.machine = machine; await draw(); await draw(); await settle(); };
+  await to("box"); await to(null);
+  // A read overtaken by a newer one, or by a reload that waits for the panel to show, isn't kept.
+  const run = app.exec, answers = [];
+  app.exec = (cmd, args, o) => !args.includes("-X") && args.some(a => /^repos\/[^/]+\/[^/]+\/labels\?/.test(a))
+    ? new Promise(done => { const labels = app.labels; answers.push(() => done({ code: 0, stdout: labels.map(name => JSON.stringify({ name, color: "000000" })).join("\n"), stderr: "" })); }) : run(cmd, args, o);
+  panel.expand(1, cx);
+  app.labels = ["bug", "new"];
+  panel.labelsAgain("me/a", null, cx);
+  answers[1](); await settle();
+  answers[0](); await settle();
+  assert.deepEqual(names(), ["bug", "new"], "the later read stays");
+  panel.repoLabels.clear(); panel.loadLabels(cx);
+  app.visible = false; app.labels = ["newest"];
+  panel.labelsAgain("me/a", null, cx);
+  answers[2](); await settle();
+  assert.equal(panel.labels(), undefined);
+  app.visible = true; app.exec = run;
+  await draw(); await settle();
+  assert.deepEqual(names(), ["newest"]);
+
+  // The other machine's login reads its own, also for a card that is still unfolded.
+  app.labels = ["box's"];
+  await to("box");
+  assert.deepEqual([panel.expanded.has(1), names()], [true, ["box's"]]);
+  await to(null);
+  assert.deepEqual(names(), ["newest"]);
 }
 
 console.log("PASS panel");
