@@ -641,6 +641,7 @@ async function editable({ labels = ["P1"], names = [], body = "", fail = () => n
   p.writes = [];
   app.exec = async (cmd, args, o) => {
     if (args[0] !== "api" || args[1] === "graphql") return read(cmd, args, o);
+    app.calls.push(Object.assign([...args], { on: o.on }));
     const x = args.indexOf("-X"), field = k => args.find(a => a.startsWith(`${k}=`))?.slice(k.length + 1);
     if (x >= 0) {
       const error = fail(args[x + 1]);
@@ -691,6 +692,20 @@ async function editable({ labels = ["P1"], names = [], body = "", fail = () => n
   await settle();
   assert.deepEqual([panel.editing, panel.failed.has(1), writes.splice(0)], [null, false, ["PATCH repos/me/a/issues/1 body=Typed meanwhile"]]);
 
+  // A space typed at the end of the title counts as typing on.
+  panel.startEditing(issue(), cx);
+  p.gate = new Promise(done => { go = done; });
+  panel.editing.title.set_value("Third");
+  panel.save(cx);
+  await settle();
+  panel.editing.title.set_value("Third ");
+  p.gate = null; go();
+  await settle();
+  assert.equal(panel.editing?.title.value(), "Third ");
+  assert.deepEqual(writes.splice(0), ["PATCH repos/me/a/issues/1 title=Third"]);
+  panel.save(cx);
+  assert.deepEqual([panel.editing, writes], [null, []], "nothing more to save");
+
   // Someone else saved meanwhile: nothing is written, and the text typed stays.
   panel.startEditing(issue(), cx);
   app.issues[0].body = "Theirs";
@@ -735,6 +750,68 @@ async function editable({ labels = ["P1"], names = [], body = "", fail = () => n
   await settle();
   assert.match(panel.failed.get(1), /admin rights/);
   assert.deepEqual([issue().names, issue().priority, panel.saving.size], [["P2", "P1"], 1, 0]);
+}
+
+// A draft, a question and the label picker stay with the machine they began on.
+{
+  const p = await editable({ labels: ["bug"], body: "Old body" });
+  const { panel, cx, writes, issue, draw } = p;
+  const to = async machine => { app.machine = machine; await draw(); };
+  // Both are known, so the panel goes from one to the other without a stop at no repository.
+  await to("box"); await to(null);
+  panel.expand(1, cx);
+  await settle();
+  panel.startEditing(issue(), cx);
+  const draft = panel.editing;
+  draft.title.set_value("Mine");
+  panel.save(cx); await settle();
+  assert.deepEqual([writes.splice(0).length, app.calls.findLast(c => c.includes("PATCH"))?.on], [1, null], "saved where it began");
+  panel.startEditing(issue(), cx);
+  const left = panel.editing;
+  left.title.set_value("Not saved");
+  await to("box");
+  assert.deepEqual([panel.repo, panel.on, panel.editing, left.title.released, left.body.released], ["me/a", "box", null, true, true]);
+  panel.save(cx); await settle();
+  assert.deepEqual(writes, [], "nothing is written with the other machine's login");
+
+  // The question for a new label, a priority's and the picker's, and the picker itself.
+  await to(null);
+  panel.setPriority(issue(), 1, cx); await settle();
+  assert.equal(panel.asking.name, "priority:P1");
+  await to("box");
+  assert.equal(panel.asking, null);
+  await to(null);
+  panel.startPicking(issue(), cx);
+  const { filter } = panel.picking;
+  panel.askLabel(issue(), "later", cx);
+  await to("box");
+  assert.deepEqual([panel.asking, panel.picking, filter.released], [null, null, true]);
+
+  // An answer that comes after the switch asks nothing there.
+  await to(null);
+  panel.setPriority(issue(), 1, cx);
+  app.machine = "box"; panel.refresh(cx); await settle();
+  assert.deepEqual([panel.on, panel.asking, writes], ["box", null, []]);
+}
+
+// After a refused label write the labels are read again only once the panel shows.
+{
+  const lists = () => app.calls.filter(c => c.some(a => /^repos\/[^/]+\/[^/]+\/labels\?/.test(a)) && !c.includes("-X")).length;
+  const refused = { labels: ["bug"], fail: () => "HTTP 403: Must have admin rights" };
+  for (const [how, away, back] of [["the panel hidden", { layout: tree({ hidden: true }) }, { layout: tree() }], ["the window hidden", { visible: false }, { visible: true }]]) {
+    const { panel, cx, issue, draw } = await editable(refused);
+    panel.expand(1, cx); await settle();
+    const before = lists();
+    panel.toggleLabel(issue(), { name: "bug", color: "#000000" }, cx);
+    Object.assign(app, away);
+    await settle(); await draw();
+    assert.deepEqual([panel.failed.size, lists(), panel.repoLabels.has("me/a")], [1, before, false], `${how}: not read`);
+    Object.assign(app, back);
+    await draw(); await settle();
+    assert.deepEqual([lists(), Array.isArray(panel.repoLabels.get("me/a"))], [before + 1, true], `${how}: read once it shows`);
+    await draw(); await settle();
+    assert.equal(lists(), before + 1, `${how}: only once`);
+  }
 }
 
 console.log("PASS panel");

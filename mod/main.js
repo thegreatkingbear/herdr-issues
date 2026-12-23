@@ -104,7 +104,7 @@ export default class Issues extends View {
     this.asking = null;
     // The one card whose label picker is open ({ number, filter: InputState, text }), and each
     // repository's labels once the picker has read them (repo → array, or "loading").
-    this.picking = null; this.repoLabels = new Map();
+    this.picking = null; this.repoLabels = new Map(); this.labelsOwed = false;
     // Folder (`{cwd, on}`) → { root, repo }, and repository on a machine (source()) → { issues, fetched,
     // ranked, total }, most recent last.
     this.places = load("places", {});
@@ -149,6 +149,7 @@ export default class Issues extends View {
     if (!this.wasShown) return;
     if (JSON.stringify(location()) !== this.key) return this.refresh(cx);
     if (this.owed || Date.now() - this.fetched > EVERY) this.refresh(cx);
+    if (this.labelsOwed) { this.labelsOwed = false; if (this.expanded.size) this.loadLabels(cx); }
     this.checkRefs(cx);
   }
 
@@ -260,7 +261,9 @@ export default class Issues extends View {
 
   // Switch the panel to a repository, with its kept issues if there are any.
   show(repo, root, on) {
-    if (repo !== this.repo) { this.flash = null; this.expanded.clear(); this.failed.clear(); this.stopEditing(); this.stopPicking(); this.asking = null; this.clearSearch(); this.start = null; this.menu = null; }
+    if (repo !== this.repo) { this.flash = null; this.expanded.clear(); this.clearSearch(); this.start = null; this.menu = null; }
+    // A draft or a question belongs to the machine too: its `gh` login is the one that would write.
+    if (!this.here(repo, on)) { this.failed.clear(); this.stopEditing(); this.stopPicking(); this.asking = null; }
     const kept = repo ? this.kept(repo, on) : null;
     this.view = this.views[repo] ?? null;
     if (kept) this.startOn(kept.ranked);
@@ -568,7 +571,7 @@ export default class Issues extends View {
         read = done(result, repo, on) !== false;
       } catch (e) {
         if (this.here(repo, on)) this.failed.set(number, String(e?.message ?? e));
-        if (kind !== "edit") { this.repoLabels.delete(repo); if (this.here(repo, on) && this.expanded.has(number)) this.loadLabels(cx); }
+        if (kind !== "edit") this.labelsAgain(repo, on, cx);
       } finally {
         this.saving.delete(id);
         if (read) this.readAgain(repo, on, cx);
@@ -632,9 +635,17 @@ export default class Issues extends View {
     this.picking = null;
   }
 
-  loadLabels(cx, again = false) {
+  // A repository's labels may have changed: read them again for an open card, once the panel is on
+  // screen (`due`). Otherwise the next card to unfold reads them.
+  labelsAgain(repo, on, cx) {
+    this.repoLabels.delete(repo);
+    if (!this.here(repo, on) || !this.expanded.size) return;
+    if (this.shown()) this.loadLabels(cx); else { this.labelsOwed = true; this.wasShown = false; }
+  }
+
+  loadLabels(cx) {
     const repo = this.repo, root = this.root, on = this.on;
-    if (!repo || (!again && this.repoLabels.has(repo))) return;
+    if (!repo || this.repoLabels.has(repo)) return;
     this.repoLabels.set(repo, "loading");
     cx.spawn(async cx => {
       try { this.repoLabels.set(repo, await listLabels(repo, root, on)); }
@@ -673,7 +684,7 @@ export default class Issues extends View {
       // The list may be stale: a label someone made meanwhile is just added (and the list read again).
       let made;
       try { made = await createLabel(repo, { name }, root, on); }
-      catch (e) { if (!/already_exists/i.test(String(e?.message ?? e))) throw e; made = { name, color: "#ededed" }; this.loadLabels(cx, true); }
+      catch (e) { if (!/already_exists/i.test(String(e?.message ?? e))) throw e; made = { name, color: "#ededed" }; this.labelsAgain(repo, on, cx); }
       const known = this.repoLabels.get(repo);
       if (Array.isArray(known) && !known.some(l => l.name.toLowerCase() === name.toLowerCase())) known.push(made);
       await addLabel(repo, i.number, name, root, on);
@@ -713,7 +724,7 @@ export default class Issues extends View {
   save(cx) {
     const e = this.editing;
     if (!e || this.saving.has(this.id(e.number))) return;
-    const title = e.title.value().trim(), body = e.body.value();
+    const typed = e.title.value(), title = typed.trim(), body = e.body.value();
     if (!title) { this.failed.set(e.number, "The title can't be empty."); cx.notify(); return; }
     // Only what changed is written: a description left alone stays as GitHub has it.
     const change = {};
@@ -725,7 +736,7 @@ export default class Issues extends View {
       this.patch(repo, on, e.number, () => saved);
       if (this.editing !== e) return;
       // Typed on while it was saving: the fields stay, and the next Save starts from what was saved.
-      if (e.title.value().trim() === title && e.body.value() === body) this.stopEditing(); else e.base = saved;
+      if (e.title.value() === typed && e.body.value() === body) this.stopEditing(); else e.base = saved;
     });
   }
 
