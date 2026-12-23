@@ -585,10 +585,15 @@ export default class Issues extends View {
     });
   }
 
-  // The shown repository is read now; one no longer shown, when it shows again.
+  // The shown repository is read now if the panel is on screen; else, and one no longer shown, when it
+  // shows again: by then the focused folder may be another, and nothing may run for it out of sight.
   readAgain(repo, on, cx) {
     const from = source(repo, on), kept = this.cache.get(from);
-    if (this.here(repo, on)) this.reread(cx); else if (kept) this.keep(from, kept.issues, 0);
+    if (this.here(repo, on)) {
+      if (this.shown()) return this.reread(cx);
+      this.owed = true; this.wasShown = false;
+    }
+    if (kept) this.keep(from, kept.issues, 0);
   }
 
   stopAsking(number) {
