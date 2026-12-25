@@ -41,13 +41,14 @@ writeFileSync(join(dir, "kit.mjs"), `
 export class View {}
 const e = globalThis.element, a = globalThis.app;
 export const div = e, svg = e, v_flex = e, h_flex = e, Popover = e(), Scrollbar = { vertical: () => { a.bars++; return e(); } }, TextView = e(), Input = e(), Textarea = e();
-export const ScrollHandle = { new: e }, InputState = { new: ({ value = "" } = {}) => ({ value: () => value, set_value(v) { value = v; }, on() {}, focus() { app.focus = "search"; }, blur() { this.left = true; }, release() {} }) }, TextareaState = { new: e };
+const field = ({ value = "" } = {}) => ({ value: () => value, set_value(v) { value = v; }, on() {}, set_auto_grow() {}, focus() { app.focus = "search"; }, blur() { this.left = true; }, release() { this.released = true; } });
+export const ScrollHandle = { new: e }, InputState = { new: field }, TextareaState = { new: field };
 `);
 const copy = (name, change) => writeFileSync(join(dir, name.replace(/\.js$/, ".mjs")), change(readFileSync(join(mod, name), "utf8")));
 copy("data.js", s => s.replace('from "herdr"', 'from "./herdr.mjs"'));
 copy("main.js", s => s.replace('from "herdr"', 'from "./herdr.mjs"').replace(/from "gpui-(kit|base)"/g, 'from "./kit.mjs"').replace("./data.js", "./data.mjs"));
 const { default: Issues } = await import(pathToFileURL(join(dir, "main.mjs")));
-const { NONE } = await import(pathToFileURL(join(dir, "data.mjs")));
+const { NONE, priorityLevels } = await import(pathToFileURL(join(dir, "data.mjs")));
 
 const settle = async () => { for (let k = 0; k < 5; k++) await new Promise(r => setTimeout(r, 0)); };
 const slot = { id: "issues", type: "block", content: { mod: "issues" } };
@@ -390,6 +391,7 @@ for (const platform of ["macos", "windows"]) {
   assert.equal(panel.asking, null);
   await settle();
   assert.deepEqual(writes.splice(0), make);
+  assert.deepEqual(priorityLevels(panel.labels()), [1], "only the level made is offered from now on");
 
   // The picker: Enter or + Create asks; other text, or closing the picker, takes the question back.
   panel.startPicking(issue(), cx);
@@ -627,6 +629,258 @@ for (const platform of ["macos", "windows"]) {
     assert.deepEqual(groups().map(g => g.title), ["_none", "ui", "No area"]);
     panel.toggle(groups()[0].id, cx);
     assert.deepEqual(panel.rows().filter(r => r.i).map(r => r.i.number), [2, 3]);
+  }
+}
+
+// A panel on `me/a` whose writes go to a stand-in that changes issue 1 in `app.issues`, where the next
+// read finds it. `writes` notes each as "METHOD path field=value...". `fail` gives a write's error from its
+// method, or null; while `p.gate` is a promise, writes wait for it.
+async function editable({ labels = ["P1"], names = [], body = "", fail = () => null } = {}) {
+  const p = await open({ labels, issues: [node(1, { names, body })] });
+  const read = app.exec;
+  p.writes = [];
+  app.exec = async (cmd, args, o) => {
+    if (args[0] !== "api" || args[1] === "graphql") return read(cmd, args, o);
+    app.calls.push(Object.assign([...args], { on: o.on }));
+    const x = args.indexOf("-X"), field = k => args.find(a => a.startsWith(`${k}=`))?.slice(k.length + 1);
+    if (x >= 0) {
+      const error = fail(args[x + 1]);
+      if (error) return { code: 1, stdout: "", stderr: error };
+      if (p.gate) await p.gate;
+      const [method, path] = args.slice(x + 1, x + 3), nodes = app.issues[0].labels.nodes;
+      p.writes.push([method, path, ...args.filter(a => /^(name|labels\[\]|title|body)=/.test(a))].join(" "));
+      if (method === "PATCH") for (const k of ["title", "body"]) if (field(k) !== undefined) app.issues[0][k] = field(k);
+      if (method === "POST" && path.includes("/issues/")) nodes.push({ name: field("labels[]"), color: "000000" });
+      if (method === "DELETE") nodes.splice(nodes.findIndex(l => l.name === decodeURIComponent(path.split("/").pop())), 1);
+      return { code: 0, stdout: "", stderr: "" };
+    }
+    const path = args.find(a => a.startsWith("repos/"));
+    const out = /\/issues\/\d+\/labels/.test(path) ? JSON.stringify(app.issues[0].labels.nodes.map(l => l.name))
+      : /\/labels/.test(path) ? app.labels.map(name => JSON.stringify({ name, color: "000000" })).join("\n")
+      : JSON.stringify({ title: app.issues[0].title, body: app.issues[0].body });
+    return { code: 0, stdout: out, stderr: "" };
+  };
+  p.issue = () => p.panel.issues[0];
+  return p;
+}
+
+// Editing writes only what changed, keeps a description's first-line indent, and text typed while it saves stays.
+{
+  const p = await editable({ body: "\n    code\nmore\n" });
+  const { panel, cx, writes, issue } = p;
+  assert.equal(issue().body, "    code\nmore", "the first line's indent is kept");
+  panel.expand(1, cx);
+  panel.startEditing(issue(), cx);
+  panel.drafts.get(1).title.set_value("Renamed");
+  panel.save(1, cx);
+  await settle();
+  assert.deepEqual(writes.splice(0), ["PATCH repos/me/a/issues/1 title=Renamed"]);
+  assert.deepEqual([panel.drafts.get(1) ?? null, issue().title, app.issues[0].body], [null, "Renamed", "\n    code\nmore\n"]);
+
+  panel.startEditing(issue(), cx);
+  let go;
+  p.gate = new Promise(done => { go = done; });
+  panel.drafts.get(1).title.set_value("Second");
+  panel.save(1, cx);
+  await settle();
+  const fields = panel.drafts.get(1);
+  fields.body.set_value("Typed meanwhile");
+  p.gate = null; go();
+  await settle();
+  assert.deepEqual([panel.drafts.get(1) ?? null, fields.base, writes.splice(0)], [fields, { title: "Second", body: "    code\nmore" }, ["PATCH repos/me/a/issues/1 title=Second"]]);
+  panel.save(1, cx);
+  await settle();
+  assert.deepEqual([panel.drafts.get(1) ?? null, panel.failed.has(1), writes.splice(0)], [null, false, ["PATCH repos/me/a/issues/1 body=Typed meanwhile"]]);
+
+  // A space typed at the end of the title counts as typing on.
+  panel.startEditing(issue(), cx);
+  p.gate = new Promise(done => { go = done; });
+  panel.drafts.get(1).title.set_value("Third");
+  panel.save(1, cx);
+  await settle();
+  panel.drafts.get(1).title.set_value("Third ");
+  p.gate = null; go();
+  await settle();
+  assert.equal(panel.drafts.get(1)?.title.value(), "Third ");
+  assert.deepEqual(writes.splice(0), ["PATCH repos/me/a/issues/1 title=Third"]);
+  panel.save(1, cx);
+  assert.deepEqual([panel.drafts.get(1) ?? null, writes], [null, []], "nothing more to save");
+
+  // Someone else saved meanwhile: nothing is written, and the text typed stays.
+  panel.startEditing(issue(), cx);
+  app.issues[0].body = "Theirs";
+  panel.drafts.get(1).body.set_value("Mine");
+  panel.save(1, cx);
+  await settle();
+  assert.deepEqual(writes, []);
+  assert.match(panel.failed.get(1), /changed on GitHub after you started editing/);
+  assert.equal(panel.drafts.get(1).body.value(), "Mine");
+}
+
+// A write belongs to its repository on its machine, and one that ends elsewhere is kept for the way back.
+{
+  const p = await editable({ labels: ["bug"] });
+  const { panel, cx, writes, issue, draw } = p;
+  let go;
+  p.gate = new Promise(done => { go = done; });
+  panel.expand(1, cx);
+  panel.toggleLabel(issue(), { name: "bug", color: "#000000" }, cx);
+  await settle();
+  app.folder = "/b"; await draw();
+  assert.deepEqual([panel.repo, panel.saving.has(panel.id(1))], ["me/b", false], "me/b's issue 1 is not held by me/a's");
+  app.folder = "/a"; await draw();
+  panel.askLabel(issue(), "later", cx);
+  assert.deepEqual([panel.saving.get(panel.id(1)), panel.asking], ["labels", null], "back on me/a it still is");
+
+  app.folder = "/b"; await draw();
+  p.gate = null; go();
+  await settle();
+  assert.deepEqual([writes, issue().names, panel.kept("me/a", null).issues[0].names, panel.kept("me/a", null).fetched], [["POST repos/me/a/issues/1/labels labels[]=bug"], [], ["bug"], 0]);
+  app.folder = "/a"; await draw(); await settle();
+  assert.ok(panel.fetched > 0, "read again");
+  assert.deepEqual(issue().names, ["bug"]);
+}
+
+// A change refused halfway is read again: a priority is an add, then a remove, and here the remove is refused.
+{
+  const { panel, cx, issue } = await editable({ labels: ["P1", "P2"], names: ["P2"], fail: method => method === "DELETE" ? "HTTP 403: Must have admin rights" : null });
+  panel.expand(1, cx);
+  await settle();
+  panel.setPriority(issue(), 1, cx);
+  await settle();
+  assert.match(panel.failed.get(1), /admin rights/);
+  assert.deepEqual([issue().names, issue().priority, panel.saving.size], [["P2", "P1"], 1, 0]);
+}
+
+// A draft, a question and the label picker stay with the machine they began on.
+{
+  const p = await editable({ labels: ["bug"], body: "Old body" });
+  const { panel, cx, writes, issue, draw } = p;
+  const to = async machine => { app.machine = machine; await draw(); };
+  // Both are known, so the panel goes from one to the other without a stop at no repository.
+  await to("box"); await to(null);
+  panel.expand(1, cx);
+  await settle();
+  panel.startEditing(issue(), cx);
+  const draft = panel.drafts.get(1);
+  draft.title.set_value("Mine");
+  panel.save(1, cx); await settle();
+  assert.deepEqual([writes.splice(0).length, app.calls.findLast(c => c.includes("PATCH"))?.on], [1, null], "saved where it began");
+  panel.startEditing(issue(), cx);
+  const left = panel.drafts.get(1);
+  left.title.set_value("Not saved");
+  await to("box");
+  assert.deepEqual([panel.repo, panel.on, panel.drafts.get(1) ?? null, left.title.released, left.body.released], ["me/a", "box", null, true, true]);
+  panel.save(1, cx); await settle();
+  assert.deepEqual(writes, [], "nothing is written with the other machine's login");
+
+  // The question for a new label, a priority's and the picker's, and the picker itself.
+  await to(null);
+  panel.setPriority(issue(), 1, cx); await settle();
+  assert.equal(panel.asking.name, "priority:P1");
+  await to("box");
+  assert.equal(panel.asking, null);
+  await to(null);
+  panel.startPicking(issue(), cx);
+  const { filter } = panel.picking;
+  panel.askLabel(issue(), "later", cx);
+  await to("box");
+  assert.deepEqual([panel.asking, panel.picking, filter.released], [null, null, true]);
+
+  // An answer that comes after the switch asks nothing there.
+  await to(null);
+  panel.setPriority(issue(), 1, cx);
+  app.machine = "box"; panel.refresh(cx); await settle();
+  assert.deepEqual([panel.on, panel.asking, writes], ["box", null, []]);
+}
+
+// After a refused label write the labels are read again only once the panel shows.
+{
+  const lists = () => app.calls.filter(c => c.some(a => /^repos\/[^/]+\/[^/]+\/labels\?/.test(a)) && !c.includes("-X")).length;
+  const refused = { labels: ["bug"], fail: () => "HTTP 403: Must have admin rights" };
+  for (const [how, away, back] of [["the panel hidden", { layout: tree({ hidden: true }) }, { layout: tree() }], ["the window hidden", { visible: false }, { visible: true }]]) {
+    const { panel, cx, issue, draw } = await editable(refused);
+    panel.expand(1, cx); await settle();
+    const before = lists();
+    panel.toggleLabel(issue(), { name: "bug", color: "#000000" }, cx);
+    Object.assign(app, away);
+    await settle(); await draw();
+    assert.deepEqual([panel.failed.size, lists(), panel.labels() !== undefined], [1, before, false], `${how}: not read`);
+    Object.assign(app, back);
+    await draw(); await settle();
+    assert.deepEqual([lists(), Array.isArray(panel.labels())], [before + 1, true], `${how}: read once it shows`);
+    await draw(); await settle();
+    assert.equal(lists(), before + 1, `${how}: only once`);
+  }
+}
+
+// Each issue keeps a draft of its own.
+{
+  const p = await editable();
+  const { panel, cx, writes } = p;
+  app.issues.push(node(2)); panel.refresh(cx, true); await settle();
+  const [one, two] = [1, 2].map(n => panel.issues.find(i => i.number === n));
+  panel.startEditing(one, cx);
+  const first = panel.drafts.get(1);
+  first.title.set_value("Mine");
+  panel.startEditing(two, cx);
+  panel.startEditing(one, cx);
+  assert.deepEqual([panel.drafts.get(1), first.title.value(), first.title.released], [first, "Mine", undefined]);
+  panel.stopEditing(2);
+  panel.save(1, cx); await settle();
+  assert.deepEqual([writes, panel.drafts.size], [["PATCH repos/me/a/issues/1 title=Mine"], 0]);
+}
+
+// Labels are kept per machine, and a read overtaken by a later one isn't kept.
+{
+  const p = await editable({ labels: ["bug"] });
+  const { panel, cx, draw } = p;
+  const names = () => panel.labels()?.map?.(l => l.name), to = async machine => { app.machine = machine; await draw(); await draw(); await settle(); };
+  await to("box"); await to(null);
+  // A read overtaken by a newer one, or by a reload that waits for the panel to show, isn't kept.
+  const run = app.exec, answers = [];
+  app.exec = (cmd, args, o) => !args.includes("-X") && args.some(a => /^repos\/[^/]+\/[^/]+\/labels\?/.test(a))
+    ? new Promise(done => { const labels = app.labels; answers.push(() => done({ code: 0, stdout: labels.map(name => JSON.stringify({ name, color: "000000" })).join("\n"), stderr: "" })); }) : run(cmd, args, o);
+  panel.expand(1, cx);
+  app.labels = ["bug", "new"];
+  panel.labelsAgain("me/a", null, cx);
+  answers[1](); await settle();
+  answers[0](); await settle();
+  assert.deepEqual(names(), ["bug", "new"], "the later read stays");
+  panel.repoLabels.clear(); panel.loadLabels(cx);
+  app.visible = false; app.labels = ["newest"];
+  panel.labelsAgain("me/a", null, cx);
+  answers[2](); await settle();
+  assert.equal(panel.labels(), undefined);
+  app.visible = true; app.exec = run;
+  await draw(); await settle();
+  assert.deepEqual(names(), ["newest"]);
+
+  // The other machine's login reads its own, also for a card that is still unfolded.
+  app.labels = ["box's"];
+  await to("box");
+  assert.deepEqual([panel.expanded.has(1), names()], [true, ["box's"]]);
+  await to(null);
+  assert.deepEqual(names(), ["newest"]);
+}
+
+// A write that ends out of sight reads nothing until the panel shows.
+{
+  for (const fail of [undefined, () => "HTTP 502"]) {
+    const p = await editable({ labels: ["bug"], fail });
+    const { panel, cx, issue, draw, ran } = p, run = app.exec;
+    let go;
+    const gate = new Promise(done => { go = done; });
+    app.exec = async (cmd, args, o) => { if (args.includes("-X")) await gate; return run(cmd, args, o); };
+    panel.toggleLabel(issue(), { name: "bug", color: "#000000" }, cx); await settle();
+    app.visible = false; app.folder = "/new"; ran();
+    go(); await settle(); await draw();
+    assert.deepEqual([ran(), panel.saving.size], [[], 0], "nothing runs, not even git for the folder not seen before");
+    // Back in the first folder it is read, though its issues were read just now.
+    app.folder = "/a"; app.visible = true;
+    await draw(); await settle();
+    assert.equal(reads(ran()), 1);
+    assert.deepEqual(issue().names, fail ? [] : ["bug"]);
   }
 }
 

@@ -222,16 +222,21 @@ export async function setPriority(repo, number, priority, create, root, on) {
   return want && { name: want.name, color: want.color };
 }
 
-const sameText = (a, b) => (a ?? "").replace(/\r\n/g, "\n").trim() === (b ?? "").replace(/\r\n/g, "\n").trim();
+// An issue's description as the panel keeps it: blank lines around it go, but not the indent of
+// its first line, which in Markdown may make it code.
+export const tidyBody = body => (body ?? "").replace(/\r\n/g, "\n").replace(/^(?:[ \t]*\n)+/, "").trimEnd();
 
-// Change an issue's title and body. `base` is what they were when editing started: if GitHub
-// has something else now, someone changed it meanwhile and nothing is written.
-export async function editIssue(repo, number, { title, body }, base, root, on) {
+// Change an issue's title, body or both: only the fields in `change` are written. `base` is what
+// they were when editing started: if GitHub has something else now, someone changed it meanwhile
+// and nothing is written. GitHub has no conditional write for issues, so a save made elsewhere
+// between this read and the write is still overwritten: the check narrows that moment, it can't close it.
+export async function editIssue(repo, number, change, base, root, on) {
   const now = JSON.parse(await api(repo, [`${parts(repo).base}/issues/${number}`, "--jq", "{title, body}"], root, on));
-  if (!sameText(now.title, base.title) || !sameText(now.body, base.body)) {
+  if (now.title.trim() !== base.title.trim() || tidyBody(now.body) !== tidyBody(base.body)) {
     throw new Error("This issue was changed on GitHub after you started editing. Copy your text, cancel, refresh, and edit again.");
   }
-  await api(repo, ["-X", "PATCH", `${parts(repo).base}/issues/${number}`, "-f", `title=${title}`, "-f", `body=${body}`], root, on);
+  const fields = ["title", "body"].filter(k => k in change).flatMap(k => ["-f", `${k}=${change[k]}`]);
+  if (fields.length) await api(repo, ["-X", "PATCH", `${parts(repo).base}/issues/${number}`, ...fields], root, on);
 }
 
 // `own` is the repository the issues are in, as GitHub names it now (it may have been renamed).
@@ -244,7 +249,7 @@ function normalize(n, own) {
     number: n.number,
     title: n.title,
     url: n.url,
-    body: (n.body ?? "").trim(),
+    body: tidyBody(n.body),
     created: Date.parse(n.createdAt),
     updated: Date.parse(n.updatedAt),
     comments: n.comments.totalCount,
